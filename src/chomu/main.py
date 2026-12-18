@@ -22,8 +22,9 @@ from chomu.audio import (
 )
 from chomu.brain import create_agent, create_stt_engine, create_tts_engine, play_audio
 from chomu.config import ProfileName, load_config
+from chomu.daemon import ChomuDaemon
 from chomu.errors import ChomuError
-from chomu.platform import detect_platform
+from chomu.platform import detect_platform, get_service_manager
 from chomu.security import create_pin_manager, create_speaker_verifier
 from chomu.telemetry import get_logger
 from chomu.tools import create_tool_runner, parse_tool_intent
@@ -108,6 +109,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--voice-tool",
         action="store_true",
         help="Voice-authenticated command -> permission gate -> PIN -> allowlisted system tool.",
+    )
+    parser.add_argument(
+        "--daemon",
+        action="store_true",
+        help="Run Chomu headless background voice agent daemon.",
+    )
+    parser.add_argument(
+        "--service",
+        choices=("install", "uninstall", "status", "start", "stop"),
+        default=None,
+        help="Manage OS background auto-start service (systemd --user / Windows Task Scheduler).",
     )
     parser.add_argument(
         "--json",
@@ -487,10 +499,45 @@ def run_voice_tool(profile: ProfileName | None = None) -> int:
     return 0
 
 
+def run_daemon(profile: ProfileName | None = None, listen_seconds: float | None = None) -> int:
+    """Run headless background voice daemon."""
+    cfg = load_config(profile_override=profile)
+    platform_adapter = detect_platform()
+    platform_adapter.ensure_runtime_dirs((cfg.data_path, cfg.logs_path, cfg.models_path))
+    logger = get_logger(logs_dir=cfg.logs_path, level=cfg.logging.level, redact=cfg.logging.redact_secrets)
+    daemon = ChomuDaemon(cfg, logger=logger)
+    return daemon.run(max_seconds=listen_seconds)
+
+
+def run_service(action: str, profile: ProfileName | None = None) -> int:
+    """Install, uninstall, start, stop, or inspect OS auto-start service."""
+    cfg = load_config(profile_override=profile)
+    mgr = get_service_manager(project_root=cfg.project_root)
+    if action == "install":
+        print(mgr.install())
+    elif action == "uninstall":
+        print(mgr.uninstall())
+    elif action == "start":
+        print(mgr.start())
+    elif action == "stop":
+        print(mgr.stop())
+    elif action == "status":
+        st = mgr.status()
+        print(
+            f"[chomu:service] backend={st.backend} installed={st.installed} "
+            f"active={st.active} detail={st.detail}"
+        )
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.daemon:
+            return run_daemon(profile=args.profile, listen_seconds=args.listen_seconds)
+        if args.service is not None:
+            return run_service(action=args.service, profile=args.profile)
         if args.listen:
             return run_listener(profile=args.profile, listen_seconds=args.listen_seconds)
         if args.speak is not None:
