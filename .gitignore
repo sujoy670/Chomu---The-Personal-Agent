@@ -1,0 +1,28 @@
+# Python / venv
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Secrets & local state (never commit)
+.env
+.env.*
+*.key
+*.pem
+data/voiceprint/
+data/memory/
+data/audit/
+logs/
+models/
+temp/
+*.wav
+*.raw
+*.pcm
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
