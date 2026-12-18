@@ -38,11 +38,18 @@ def _require_clean_str(args: dict[str, Any], key: str, max_len: int = 128) -> st
     return cleaned
 
 
+_ALLOWLISTED_APPS = frozenset(
+    {"firefox", "brave", "chromium", "terminal", "files", "code", "calc", "notepad", "editor"}
+)
+
+
 def _validate_open_app(args: dict[str, Any]) -> dict[str, Any]:
-    app_name = _require_clean_str(args, "app_name", max_len=64)
+    app_name = _require_clean_str(args, "app_name", max_len=64).lower()
     if "/" in app_name or "\\" in app_name or " " in app_name:
         raise PermissionDeniedError("app_name must be a single allowlisted application identifier.")
-    return {"app_name": app_name.lower()}
+    if app_name not in _ALLOWLISTED_APPS:
+        raise PermissionDeniedError(f"Application '{app_name}' is not in the allowlist.")
+    return {"app_name": app_name}
 
 
 def _validate_read_path(args: dict[str, Any]) -> dict[str, Any]:
@@ -50,6 +57,16 @@ def _validate_read_path(args: dict[str, Any]) -> dict[str, Any]:
     if ".." in Path(raw_path).parts:
         raise PermissionDeniedError("Path traversal ('..') is forbidden.")
     return {"path": raw_path}
+
+
+def _validate_write_note(args: dict[str, Any]) -> dict[str, Any]:
+    raw_path = _require_clean_str(args, "path", max_len=120)
+    if Path(raw_path).is_absolute() or ".." in Path(raw_path).parts:
+        raise PermissionDeniedError("Note path must be relative inside the notes directory.")
+    content = args.get("content")
+    if not isinstance(content, str) or not content.strip() or len(content) > 4000:
+        raise PermissionDeniedError("Note content must be a non-empty string (<= 4000 chars).")
+    return {"path": raw_path, "content": content}
 
 
 def _validate_single_file_delete(args: dict[str, Any]) -> dict[str, Any]:
@@ -92,15 +109,21 @@ class ActionRegistry:
             "file.write_note": ActionSpec(
                 action_id="file.write_note",
                 risk=ActionRisk.SENSITIVE,
-                summary="Write text into a specific target file",
-                validator=_validate_read_path,
+                summary="Write a note inside the Chomu notes directory",
+                validator=_validate_write_note,
+            ),
+            "file.trash_single": ActionSpec(
+                action_id="file.trash_single",
+                risk=ActionRisk.SENSITIVE,
+                summary="Move a single note file to Chomu trash folder (reversible)",
+                validator=_validate_single_file_delete,
             ),
             "file.delete_single": ActionSpec(
                 action_id="file.delete_single",
                 risk=ActionRisk.DESTRUCTIVE,
                 summary="Delete a single target file (non-recursive)",
                 validator=_validate_single_file_delete,
-                safer_alternative="Move the file to Trash/Recycle Bin instead of permanent deletion.",
+                safer_alternative="Use file.trash_single to move the file to data/trash instead.",
             ),
         }
 

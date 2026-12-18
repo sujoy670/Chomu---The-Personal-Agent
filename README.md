@@ -23,10 +23,11 @@ uv run chomu --profile low --voice-roundtrip "System check complete"
 uv run chomu --ask "Hello Chomu"
 uv run chomu --chat
 
-# Run Phase 5 security setup (hashed PIN & local owner voiceprint enrollment)
+# Run Phase 5-6 security & voice-gated tool execution
 uv run chomu --setup-pin
 uv run chomu --enroll-voice
 uv run chomu --verify-voice
+uv run chomu --voice-tool
 
 # Run unit and integration tests
 uv run pytest -v

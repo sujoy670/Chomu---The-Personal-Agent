@@ -26,6 +26,7 @@ from chomu.errors import ChomuError
 from chomu.platform import detect_platform
 from chomu.security import create_pin_manager, create_speaker_verifier
 from chomu.telemetry import get_logger
+from chomu.tools import create_tool_runner, parse_tool_intent
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -102,6 +103,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--verify-voice",
         action="store_true",
         help="Record a short mic sample and verify against enrolled owner voiceprint.",
+    )
+    parser.add_argument(
+        "--voice-tool",
+        action="store_true",
+        help="Voice-authenticated command -> permission gate -> PIN -> allowlisted system tool.",
     )
     parser.add_argument(
         "--json",
@@ -424,6 +430,63 @@ def run_verify_voice(profile: ProfileName | None = None) -> int:
         verifier.backend.unload()
 
 
+def run_voice_tool(profile: ProfileName | None = None) -> int:
+    """Capture spoken command -> verify speaker -> STT -> permission gate -> execute tool."""
+    cfg = load_config(profile_override=profile)
+    platform_adapter = detect_platform()
+    platform_adapter.ensure_runtime_dirs((cfg.data_path, cfg.logs_path, cfg.models_path))
+    logger = get_logger(logs_dir=cfg.logs_path, level=cfg.logging.level, redact=cfg.logging.redact_secrets)
+
+    verifier = create_speaker_verifier(cfg, logger=logger)
+    stt = create_stt_engine(cfg, logger=logger)
+    tts = create_tts_engine(cfg, logger=logger)
+    runner = create_tool_runner(cfg, logger=logger)
+
+    input("Press Enter and speak your system command for 3.0s...")
+    clip = _record_mic_clip(cfg.audio.sample_rate, cfg.audio.frame_samples, seconds=3.0)
+    try:
+        auth = verifier.verify(clip, sample_rate=cfg.audio.sample_rate)
+        verifier.backend.unload()
+        if not auth.authenticated:
+            print(f"Blocked: speaker verification failed ({auth.reason}).", file=sys.stderr)
+            return 1
+        transcript = stt.transcribe(clip, sample_rate=cfg.audio.sample_rate)
+        stt.unload()
+    finally:
+        wipe_audio_buffer(clip)
+
+    intent = parse_tool_intent(transcript.text)
+    if intent is None:
+        print(f"No allowlisted tool matched command: {transcript.text!r}")
+        return 0
+
+    def _confirm(pending) -> str:
+        synth = tts.synthesize(pending.prompt_text)
+        tts.unload()
+        play_audio(synth, wipe_after=True)
+        input("Press Enter and speak confirmation ('yes'/'হ্যাঁ' or 'no') for 2.0s...")
+        conf_clip = _record_mic_clip(cfg.audio.sample_rate, cfg.audio.frame_samples, seconds=2.0)
+        try:
+            conf_auth = verifier.verify(conf_clip, sample_rate=cfg.audio.sample_rate)
+            verifier.backend.unload()
+            if not conf_auth.authenticated:
+                return ""
+            res = stt.transcribe(conf_clip, sample_rate=cfg.audio.sample_rate)
+            stt.unload()
+            return res.text
+        finally:
+            wipe_audio_buffer(conf_clip)
+
+    res = runner.run_interactive(
+        intent,
+        owner_voice_verified=True,
+        prompt_confirmation=_confirm,
+        prompt_pin=lambda p: getpass.getpass(f"Enter PIN for {p.action_id}: "),
+    )
+    print(f"[chomu:tool] {res.confirmation_message} -> {res.result}")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -453,6 +516,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return run_enroll_voice(profile=args.profile)
         if args.verify_voice:
             return run_verify_voice(profile=args.profile)
+        if args.voice_tool:
+            return run_voice_tool(profile=args.profile)
         return run_check(profile=args.profile, as_json=args.json)
     except ChomuError as exc:
         print(f"Error: {exc}", file=sys.stderr)

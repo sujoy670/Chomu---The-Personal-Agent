@@ -51,3 +51,7 @@ class PinLockoutError(AuthenticationError):
 
 class PermissionDeniedError(ChomuError):
     """Raised when a system action is denied, ambiguous, expired, or not allowlisted."""
+
+
+class ToolExecutionError(ChomuError):
+    """Raised when an allowlisted system tool fails during execution."""
