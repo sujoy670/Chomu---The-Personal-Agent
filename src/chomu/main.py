@@ -9,6 +9,7 @@ import sys
 from typing import Sequence
 
 from chomu import __version__
+from chomu.audio import ContinuousListener, ListenerState, SoundDeviceStream, create_vad, create_wakeword_engine
 from chomu.config import ProfileName, load_config
 from chomu.errors import ChomuError
 from chomu.platform import detect_platform
@@ -28,6 +29,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--check",
         action="store_true",
         help="Validate configuration, paths, hardware, audio, and OS dependencies.",
+    )
+    parser.add_argument(
+        "--listen",
+        action="store_true",
+        help="Start local privacy-first wake-word & continuous listening loop.",
+    )
+    parser.add_argument(
+        "--listen-seconds",
+        type=float,
+        default=None,
+        help="Optional duration limit (seconds) for listening tests.",
     )
     parser.add_argument(
         "--json",
@@ -96,10 +108,69 @@ def run_check(profile: ProfileName | None = None, as_json: bool = False) -> int:
     return 0
 
 
+def run_listener(profile: ProfileName | None = None, listen_seconds: float | None = None) -> int:
+    """Run continuous local wake-word listening loop (Phase 2)."""
+    cfg = load_config(profile_override=profile)
+    platform_adapter = detect_platform()
+    platform_adapter.ensure_runtime_dirs((cfg.data_path, cfg.logs_path, cfg.models_path))
+    logger = get_logger(
+        logs_dir=cfg.logs_path,
+        level=cfg.logging.level,
+        redact=cfg.logging.redact_secrets,
+    )
+    wakeword = create_wakeword_engine(cfg, logger=logger)
+    silero_path = cfg.models_path / cfg.wakeword.models_subdir / "silero_vad.onnx"
+    vad = create_vad(
+        silero_model_path=silero_path,
+        vad_threshold=cfg.audio.vad_threshold,
+        energy_threshold=cfg.audio.energy_vad_threshold,
+        logger=logger,
+    )
+
+    def _on_state(state: ListenerState) -> None:
+        print(f"[chomu:audio] state={state.value}", flush=True)
+
+    def _on_utterance(utt) -> None:
+        duration = utt.audio.size / max(utt.sample_rate, 1)
+        print(
+            f"[chomu:wake] keyword={utt.wake_hit.keyword} score={utt.wake_hit.score:.2f} "
+            f"captured={duration:.2f}s auth={utt.authenticated}",
+            flush=True,
+        )
+
+    listener = ContinuousListener(
+        stream_factory=lambda: SoundDeviceStream(
+            sample_rate=cfg.audio.sample_rate,
+            frame_samples=cfg.audio.frame_samples,
+        ),
+        wakeword=wakeword,
+        vad=vad,
+        sample_rate=cfg.audio.sample_rate,
+        frame_samples=cfg.audio.frame_samples,
+        pre_roll_ms=cfg.audio.pre_roll_ms,
+        silence_timeout_ms=cfg.audio.silence_timeout_ms,
+        max_utterance_seconds=cfg.audio.max_utterance_seconds,
+        max_retries=cfg.audio.max_retries,
+        retry_backoff_seconds=cfg.audio.retry_backoff_seconds,
+        logger=logger,
+        on_state_change=_on_state,
+        on_utterance=_on_utterance,
+    )
+    try:
+        return listener.run(max_seconds=listen_seconds)
+    except KeyboardInterrupt:
+        listener.stop()
+        return 0
+    finally:
+        wakeword.close()
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.listen:
+            return run_listener(profile=args.profile, listen_seconds=args.listen_seconds)
         return run_check(profile=args.profile, as_json=args.json)
     except ChomuError as exc:
         print(f"Error: {exc}", file=sys.stderr)

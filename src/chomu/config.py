@@ -67,6 +67,28 @@ class PrivacySettings(BaseModel):
     default_long_term_memory: bool = False
 
 
+class AudioSettings(BaseModel):
+    sample_rate: int = Field(default=16000, ge=8000)
+    frame_samples: int = Field(default=1280, ge=320)
+    pre_roll_ms: int = Field(default=480, ge=0)
+    silence_timeout_ms: int = Field(default=1200, ge=200)
+    max_utterance_seconds: int = Field(default=12, ge=2)
+    vad_threshold: float = Field(default=0.45, ge=0.0, le=1.0)
+    energy_vad_threshold: float = Field(default=450.0, ge=1.0)
+    max_retries: int = Field(default=3, ge=0)
+    retry_backoff_seconds: float = Field(default=1.0, ge=0.1)
+
+
+class WakeWordSettings(BaseModel):
+    engine: Literal["openwakeword", "energy_stub"] = "openwakeword"
+    model_name: str = "hey_jarvis_v0.1"
+    custom_model_path: str | None = None
+    threshold: float = Field(default=0.5, ge=0.05, le=1.0)
+    cooldown_seconds: float = Field(default=2.0, ge=0.1)
+    models_subdir: str = "wakeword"
+    auto_download: bool = True
+
+
 class LoggingSettings(BaseModel):
     level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     redact_secrets: bool = True
@@ -80,6 +102,8 @@ class ChomuConfig(BaseModel):
     tts: TTSSettings
     security: SecuritySettings
     privacy: PrivacySettings
+    audio: AudioSettings = Field(default_factory=AudioSettings)
+    wakeword: WakeWordSettings = Field(default_factory=WakeWordSettings)
     logging: LoggingSettings
     project_root: Path
 

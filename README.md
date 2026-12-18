@@ -11,9 +11,16 @@ uv sync --python 3.11
 # Run Phase 1 environment, hardware, audio, and config diagnostics
 uv run chomu --check
 
-# Run unit tests
+# Run Phase 2 local continuous wake-word listening (auto-downloads ONNX models on first run)
+uv run chomu --listen --listen-seconds 5
+
+# Run unit and integration tests
 uv run pytest -v
 ```
+
+## Wake Word Swapping (Custom "Chomu / চমু" Ready)
+- Phase 2 starts with `openWakeWord` (`hey_jarvis_v0.1` ONNX) + `Silero VAD` ONNX stored locally in `models/wakeword/`.
+- To switch to a custom `"Chomu / চমু"` model later, place the `.onnx` file under `models/wakeword/` and set `wakeword.custom_model_path: "models/wakeword/chomu.onnx"` in [config/default.yaml](config/default.yaml) — no source edits needed.
 
 ## Configuration & Portability
 - All paths in [config/default.yaml](config/default.yaml) are relative to the project root (no hardcoded user paths).

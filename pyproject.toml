@@ -9,9 +9,13 @@ description = "Portable, privacy-first personal voice AI agent"
 readme = "docs/PHASE_0_ARCHITECTURE.md"
 requires-python = ">=3.11,<3.12"
 dependencies = [
+    "numpy==1.26.4",
+    "onnxruntime==1.20.1",
+    "openwakeword==0.6.0",
     "psutil==6.1.1",
     "pydantic==2.10.6",
     "PyYAML==6.0.2",
+    "sounddevice==0.5.6",
 ]
 
 [project.scripts]
