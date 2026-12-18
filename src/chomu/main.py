@@ -26,7 +26,7 @@ from chomu.daemon import ChomuDaemon
 from chomu.errors import ChomuError
 from chomu.platform import detect_platform, get_service_manager
 from chomu.security import create_pin_manager, create_speaker_verifier
-from chomu.telemetry import get_logger
+from chomu.telemetry import ResourceMonitor, apply_thread_limits, get_logger
 from chomu.tools import create_tool_runner, parse_tool_intent
 
 
@@ -120,6 +120,11 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("install", "uninstall", "status", "start", "stop"),
         default=None,
         help="Manage OS background auto-start service (systemd --user / Windows Task Scheduler).",
+    )
+    parser.add_argument(
+        "--benchmark",
+        action="store_true",
+        help="Benchmark lazy-load RSS memory and latency across wakeword, TTS, STT, and speaker auth.",
     )
     parser.add_argument(
         "--json",
@@ -530,10 +535,66 @@ def run_service(action: str, profile: ProfileName | None = None) -> int:
     return 0
 
 
+def _init_runtime(profile: ProfileName | None = None):
+    cfg = load_config(profile_override=profile)
+    apply_thread_limits(cfg.current_profile.cpu_threads)
+    platform_adapter = detect_platform()
+    platform_adapter.ensure_runtime_dirs((cfg.data_path, cfg.logs_path, cfg.models_path))
+    logger = get_logger(
+        logs_dir=cfg.logs_path,
+        level=cfg.logging.level,
+        redact=cfg.logging.redact_secrets,
+        max_bytes=cfg.logging.max_bytes,
+        backup_count=cfg.logging.backup_count,
+    )
+    return cfg, platform_adapter, logger
+
+
+def run_benchmark(profile: ProfileName | None = None) -> int:
+    """Measure RAM RSS and latency for lazy-loaded local models under active profile."""
+    import time
+
+    cfg, _, logger = _init_runtime(profile=profile)
+    mon = ResourceMonitor(max_process_ram_mb=cfg.current_profile.max_ram_mb, logger=logger)
+    base = mon.snapshot()
+    print(f"[bench] profile={cfg.app.active_profile} budget={cfg.current_profile.max_ram_mb}MB base_rss={base.process_rss_mb}MB")
+
+    t0 = time.perf_counter()
+    ww = create_wakeword_engine(cfg, logger=logger)
+    ww.process_frame(np.zeros(cfg.audio.frame_samples, dtype=np.int16))
+    print(f"[bench] wakeword_rss={mon.snapshot().process_rss_mb}MB init_s={time.perf_counter()-t0:.2f}")
+    ww.close()
+
+    tts = create_tts_engine(cfg, logger=logger)
+    t1 = time.perf_counter()
+    synth = tts.synthesize("Benchmark ready.", language="en")
+    print(f"[bench] tts_loaded_rss={mon.snapshot().process_rss_mb}MB synth_s={time.perf_counter()-t1:.2f}")
+    tts.unload()
+
+    stt = create_stt_engine(cfg, logger=logger)
+    t2 = time.perf_counter()
+    stt.transcribe(synth.audio, sample_rate=synth.sample_rate)
+    print(f"[bench] stt_loaded_rss={mon.snapshot().process_rss_mb}MB stt_s={time.perf_counter()-t2:.2f}")
+    stt.unload()
+    wipe_audio_buffer(synth.audio)
+
+    verifier = create_speaker_verifier(cfg, logger=logger)
+    t3 = time.perf_counter()
+    verifier.backend.embed(np.random.default_rng(0).integers(-2000, 2000, size=24000, dtype=np.int16))
+    print(f"[bench] speaker_loaded_rss={mon.snapshot().process_rss_mb}MB embed_s={time.perf_counter()-t3:.2f}")
+    verifier.backend.unload()
+
+    after = mon.enforce_budget()
+    print(f"[bench] post_unload_rss={after.process_rss_mb}MB sys_avail={after.system_ram_available_mb}MB")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.benchmark:
+            return run_benchmark(profile=args.profile)
         if args.daemon:
             return run_daemon(profile=args.profile, listen_seconds=args.listen_seconds)
         if args.service is not None:

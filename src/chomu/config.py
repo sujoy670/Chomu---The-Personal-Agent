@@ -133,6 +133,8 @@ class WakeWordSettings(BaseModel):
 class LoggingSettings(BaseModel):
     level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     redact_secrets: bool = True
+    max_bytes: int = Field(default=5_242_880, ge=1024)
+    backup_count: int = Field(default=3, ge=1, le=20)
 
 
 class ChomuConfig(BaseModel):

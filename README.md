@@ -62,6 +62,9 @@ uv run chomu --service status
 uv run chomu --service stop
 uv run chomu --service uninstall
 
+# Run Phase 9 RAM & latency benchmark under active profile
+uv run chomu --profile balanced --benchmark
+
 # Run unit and integration tests
 uv run pytest -v
 ```

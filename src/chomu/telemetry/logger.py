@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import json
 import logging
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 import re
 from typing import Any
@@ -68,8 +69,10 @@ def get_logger(
     level: str = "INFO",
     redact: bool = True,
     name: str = "chomu",
+    max_bytes: int = 5_242_880,
+    backup_count: int = 3,
 ) -> logging.Logger:
-    """Create or reconfigure a file-backed structured logger."""
+    """Create or reconfigure a rotating file-backed structured logger."""
     logs_dir.mkdir(parents=True, exist_ok=True)
     log_file = logs_dir / "chomu.jsonl"
 
@@ -82,7 +85,12 @@ def get_logger(
         handler.close()
         logger.removeHandler(handler)
 
-    file_handler = logging.FileHandler(log_file, encoding="utf-8")
+    file_handler = RotatingFileHandler(
+        log_file,
+        maxBytes=max_bytes,
+        backupCount=backup_count,
+        encoding="utf-8",
+    )
     file_handler.setFormatter(JsonlFormatter(redact=redact))
     logger.addHandler(file_handler)
     return logger

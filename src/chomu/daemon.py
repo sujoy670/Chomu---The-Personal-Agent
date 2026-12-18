@@ -21,6 +21,7 @@ from chomu.brain import create_agent, create_stt_engine, create_tts_engine, play
 from chomu.config import ChomuConfig
 from chomu.errors import ChomuError
 from chomu.security import ActionRisk, create_speaker_verifier
+from chomu.telemetry import ResourceMonitor, apply_thread_limits
 from chomu.tools import create_tool_runner, parse_tool_intent
 
 
@@ -37,6 +38,11 @@ class ChomuDaemon:
         self._logger = logger
         self._pin_provider = pin_provider
         self._stop_requested = threading.Event()
+        apply_thread_limits(cfg.current_profile.cpu_threads)
+        self.monitor = ResourceMonitor(
+            max_process_ram_mb=cfg.current_profile.max_ram_mb,
+            logger=logger,
+        )
 
         self.wakeword = create_wakeword_engine(cfg, logger=logger)
         silero_path = cfg.models_path / cfg.wakeword.models_subdir / "silero_vad.onnx"
@@ -156,6 +162,10 @@ class ChomuDaemon:
             if self._logger:
                 self._logger.error("daemon_turn_error", extra={"extra_data": {"error": str(exc)}})
             self._speak_safe(str(exc))
+        finally:
+            self.monitor.enforce_budget(
+                unload_callbacks=(self.stt.unload, self.tts.unload, self.verifier.backend.unload),
+            )
 
     def request_shutdown(self) -> None:
         self._stop_requested.set()

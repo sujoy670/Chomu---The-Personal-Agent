@@ -115,3 +115,5 @@ wakeword:
 logging:
   level: "INFO"
   redact_secrets: true
+  max_bytes: 5242880
+  backup_count: 3
