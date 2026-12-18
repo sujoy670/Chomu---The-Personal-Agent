@@ -40,6 +40,7 @@ class ChomuAgent:
         self,
         user_text: str,
         cloud_permission_granted: bool = False,
+        allow_sensitive_cloud: bool = False,
     ) -> AgentReply:
         decision = self.router.route(user_text)
         if decision.switched and self._logger:
@@ -72,7 +73,11 @@ class ChomuAgent:
         messages.extend(self.memory.get_recent_messages())
         messages.append({"role": "user", "content": user_text})
 
-        response = self.llm.chat(messages, cloud_permission_granted=cloud_permission_granted)
+        response = self.llm.chat(
+            messages,
+            cloud_permission_granted=cloud_permission_granted,
+            allow_sensitive_cloud=allow_sensitive_cloud,
+        )
         self.memory.add_turn("user", user_text)
         self.memory.add_turn("assistant", response.text)
 

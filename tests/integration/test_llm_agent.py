@@ -94,7 +94,12 @@ def test_agent_opt_in_memory_and_recalled_context(tmp_path: Path) -> None:
         def __init__(self) -> None:
             pass
 
-        def chat(self, messages: list[dict[str, str]], cloud_permission_granted: bool = False):
+        def chat(
+            self,
+            messages: list[dict[str, str]],
+            cloud_permission_granted: bool = False,
+            allow_sensitive_cloud: bool = False,
+        ):
             seen_messages.append(messages)
             from chomu.brain import LLMResponse
 

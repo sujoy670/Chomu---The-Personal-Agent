@@ -27,6 +27,7 @@ def render_systemd_unit(project_root: Path, python_exe: Path) -> str:
         f"WorkingDirectory={root}\n"
         f'Environment="CHOMU_ROOT={root}"\n'
         f'ExecStart="{py}" -m chomu.main --daemon\n'
+        "NoNewPrivileges=yes\n"
         "Restart=on-failure\n"
         "RestartSec=5\n"
         "KillSignal=SIGTERM\n"

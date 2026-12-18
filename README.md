@@ -52,7 +52,9 @@ uv run chomu --chat
 # Run Phase 5-6 security & voice-gated tool execution
 uv run chomu --setup-pin
 uv run chomu --enroll-voice
+uv run chomu --calibrate-voice
 uv run chomu --verify-voice
+uv run chomu --reset-voice
 uv run chomu --voice-tool
 
 # Run Phase 7 background daemon & auto-start service (Linux systemd / Windows Task Scheduler)

@@ -106,6 +106,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Record a short mic sample and verify against enrolled owner voiceprint.",
     )
     parser.add_argument(
+        "--calibrate-voice",
+        action="store_true",
+        help="Calibrate speaker-auth threshold using genuine and impostor mic samples.",
+    )
+    parser.add_argument(
+        "--reset-voice",
+        action="store_true",
+        help="Reset enrolled owner voice profile after PIN authorization.",
+    )
+    parser.add_argument(
         "--voice-tool",
         action="store_true",
         help="Voice-authenticated command -> permission gate -> PIN -> allowlisted system tool.",
@@ -447,6 +457,45 @@ def run_verify_voice(profile: ProfileName | None = None) -> int:
         verifier.backend.unload()
 
 
+def run_calibrate_voice(profile: ProfileName | None = None) -> int:
+    """Calibrate speaker threshold from genuine and impostor samples (wipes RAM buffers)."""
+    cfg, _, logger = _init_runtime(profile=profile)
+    verifier = create_speaker_verifier(cfg, logger=logger)
+    genuine: list[np.ndarray] = []
+    impostor: list[np.ndarray] = []
+    try:
+        for i in range(2):
+            input(f"Press Enter and speak as OWNER for 2.5s (genuine {i + 1}/2)...")
+            genuine.append(_record_mic_clip(cfg.audio.sample_rate, cfg.audio.frame_samples, seconds=2.5))
+        for i in range(2):
+            input(f"Press Enter and record IMPOSTOR/other voice for 2.5s (impostor {i + 1}/2)...")
+            impostor.append(_record_mic_clip(cfg.audio.sample_rate, cfg.audio.frame_samples, seconds=2.5))
+        updated = verifier.calibrate_threshold(genuine, impostor, sample_rate=cfg.audio.sample_rate)
+        print(f"Calibrated threshold={updated.threshold} stats={updated.calibration_stats}")
+        return 0
+    finally:
+        for buf in genuine + impostor:
+            wipe_audio_buffer(buf)
+        verifier.backend.unload()
+
+
+def run_reset_voice(profile: ProfileName | None = None) -> int:
+    """Reset owner voiceprint only after verifying PIN."""
+    cfg, _, logger = _init_runtime(profile=profile)
+    verifier = create_speaker_verifier(cfg, logger=logger)
+    if not verifier.has_profile():
+        print("No enrolled voice profile found.")
+        return 0
+    pin_mgr = create_pin_manager(cfg, logger=logger)
+    pin = getpass.getpass("Enter PIN to authorize voice profile reset: ")
+    if not pin_mgr.is_configured() or not pin_mgr.verify_pin(pin):
+        print("Error: Owner PIN authorization failed.", file=sys.stderr)
+        return 1
+    verifier.reset_profile(owner_authorized=True)
+    print("Owner voice profile reset.")
+    return 0
+
+
 def run_voice_tool(profile: ProfileName | None = None) -> int:
     """Capture spoken command -> verify speaker -> STT -> permission gate -> execute tool."""
     cfg = load_config(profile_override=profile)
@@ -624,6 +673,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return run_enroll_voice(profile=args.profile)
         if args.verify_voice:
             return run_verify_voice(profile=args.profile)
+        if args.calibrate_voice:
+            return run_calibrate_voice(profile=args.profile)
+        if args.reset_voice:
+            return run_reset_voice(profile=args.profile)
         if args.voice_tool:
             return run_voice_tool(profile=args.profile)
         return run_check(profile=args.profile, as_json=args.json)

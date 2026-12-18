@@ -13,6 +13,10 @@ from chomu.config import ChomuConfig
 from chomu.errors import CloudPermissionError, LLMUnavailableError
 from chomu.telemetry import redact_text
 
+_PII_RE = (
+    r"(?i)([a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}|\+?\d[\d\-\s]{8,}\d)"
+)
+
 
 @dataclass(frozen=True)
 class LLMResponse:
@@ -127,13 +131,24 @@ class CloudLLMBackend(LLMBackend):
         self.timeout_seconds = timeout_seconds
         self._logger = logger
 
-    def chat(self, messages: list[dict[str, str]]) -> LLMResponse:
+    def chat(
+        self,
+        messages: list[dict[str, str]],
+        allow_sensitive_cloud: bool = False,
+    ) -> LLMResponse:
         if not self._api_key:
             raise CloudPermissionError("Cloud API key environment variable is not set.")
+        import re
+
         for msg in messages:
-            if "[REDACTED]" in redact_text(str(msg.get("content", ""))):
+            content = str(msg.get("content", ""))
+            if "[REDACTED]" in redact_text(content):
                 raise CloudPermissionError(
                     "Refusing to send message containing secrets, tokens, or PINs to Cloud LLM."
+                )
+            if not allow_sensitive_cloud and re.search(_PII_RE, content):
+                raise CloudPermissionError(
+                    "Message may contain personal contact info; explicit permission required for Cloud LLM."
                 )
         payload = {"model": self.model, "messages": messages}
         try:
@@ -178,6 +193,7 @@ class HybridLLM:
         self,
         messages: list[dict[str, str]],
         cloud_permission_granted: bool = False,
+        allow_sensitive_cloud: bool = False,
     ) -> LLMResponse:
         try:
             return self.local_backend.chat(messages)
@@ -190,6 +206,8 @@ class HybridLLM:
                 ) from local_err
             if self._logger:
                 self._logger.info("llm_cloud_fallback_approved")
+            if isinstance(self.cloud_backend, CloudLLMBackend):
+                return self.cloud_backend.chat(messages, allow_sensitive_cloud=allow_sensitive_cloud)
             return self.cloud_backend.chat(messages)
 
     def unload(self) -> None:

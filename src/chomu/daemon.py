@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+import json
 import logging
+import re
 import signal
 import threading
 from typing import Callable
@@ -12,6 +15,7 @@ import numpy as np
 from chomu.audio import (
     CapturedUtterance,
     ContinuousListener,
+    ListenerState,
     SoundDeviceStream,
     create_vad,
     create_wakeword_engine,
@@ -19,10 +23,12 @@ from chomu.audio import (
 )
 from chomu.brain import create_agent, create_stt_engine, create_tts_engine, play_audio
 from chomu.config import ChomuConfig
-from chomu.errors import ChomuError
+from chomu.errors import AuthenticationError, ChomuError
 from chomu.security import ActionRisk, create_speaker_verifier
 from chomu.telemetry import ResourceMonitor, apply_thread_limits
 from chomu.tools import create_tool_runner, parse_tool_intent
+
+_MUTE_CMD_RE = re.compile(r"(?i)^\s*(?:mute\s+mic(?:rophone)?|stop\s+listening|মাইক\s+মিউট(?:\s+করো)?)\s*$")
 
 
 class ChomuDaemon:
@@ -38,6 +44,8 @@ class ChomuDaemon:
         self._logger = logger
         self._pin_provider = pin_provider
         self._stop_requested = threading.Event()
+        self.protected_tools_disabled = False
+        self._session_state_path = cfg.data_path / "runtime" / "session_state.json"
         apply_thread_limits(cfg.current_profile.cpu_threads)
         self.monitor = ResourceMonitor(
             max_process_ram_mb=cfg.current_profile.max_ram_mb,
@@ -73,8 +81,22 @@ class ChomuDaemon:
             max_retries=cfg.audio.max_retries,
             retry_backoff_seconds=cfg.audio.retry_backoff_seconds,
             logger=logger,
+            on_state_change=self._record_session_state,
             on_utterance=self._handle_utterance,
         )
+
+    def _record_session_state(self, state: ListenerState) -> None:
+        """Persist non-sensitive session indicator (idle/listening/muted/capturing)."""
+        try:
+            self._session_state_path.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "state": state.value,
+                "protected_tools_disabled": self.protected_tools_disabled,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }
+            self._session_state_path.write_text(json.dumps(payload), encoding="utf-8")
+        except OSError:
+            pass
 
     def _speak_safe(self, text: str, style: str = "normal") -> None:
         try:
@@ -106,8 +128,19 @@ class ChomuDaemon:
 
     def _handle_utterance(self, utt: CapturedUtterance) -> None:
         try:
-            auth = self.verifier.verify(utt.audio, sample_rate=utt.sample_rate)
-            self.verifier.backend.unload()
+            try:
+                auth = self.verifier.verify(utt.audio, sample_rate=utt.sample_rate)
+            except Exception as sec_exc:
+                # Security-critical component failure -> disable protected actions (fail-closed).
+                self.protected_tools_disabled = True
+                if self._logger:
+                    self._logger.error(
+                        "security_component_failed_tools_disabled",
+                        extra={"extra_data": {"error": str(sec_exc)}},
+                    )
+                auth = None
+            finally:
+                self.verifier.backend.unload()
 
             transcript = self.stt.transcribe(utt.audio, sample_rate=utt.sample_rate)
             self.stt.unload()
@@ -115,10 +148,15 @@ class ChomuDaemon:
             if not user_text:
                 return
 
+            if _MUTE_CMD_RE.match(user_text):
+                self.listener.mute()
+                self._speak_safe("Microphone muted.")
+                return
+
             intent = parse_tool_intent(user_text)
             if intent is not None:
-                if not auth.authenticated:
-                    self._speak_safe("Voice authentication failed. System action cancelled.")
+                if self.protected_tools_disabled or auth is None or not auth.authenticated:
+                    self._speak_safe("Voice authentication unavailable or failed. System action cancelled.")
                     return
 
                 pending = self.tool_runner.request(intent, mode=self.agent.router.current_mode)
@@ -162,6 +200,11 @@ class ChomuDaemon:
             if self._logger:
                 self._logger.error("daemon_turn_error", extra={"extra_data": {"error": str(exc)}})
             self._speak_safe(str(exc))
+        except Exception as exc:
+            # Unexpected crash containment: disable protected actions and keep daemon recoverable.
+            self.protected_tools_disabled = True
+            if self._logger:
+                self._logger.exception("daemon_unexpected_error", extra={"extra_data": {"error": str(exc)}})
         finally:
             self.monitor.enforce_budget(
                 unload_callbacks=(self.stt.unload, self.tts.unload, self.verifier.backend.unload),
