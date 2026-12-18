@@ -67,6 +67,7 @@ stt:
   compute_type: "int8"
   beam_size: 1
   language: null
+  initial_prompt: "বাংলা এবং English কথোপকথন।"
 
 security:
   voice_auth_fail_closed: true

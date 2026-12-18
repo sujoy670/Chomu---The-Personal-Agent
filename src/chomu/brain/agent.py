@@ -4,11 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import logging
+import re
 
 from chomu.brain.llm import HybridLLM, create_llm
 from chomu.brain.memory import MemoryFact, MemoryManager, extract_explicit_save_request
 from chomu.brain.mode_router import AgentMode, ModeRouter
 from chomu.config import ChomuConfig
+
+_LIST_MEMORY_RE = re.compile(r"(?i)^\s*(?:what\s+do\s+you\s+remember|list\s+memory|মনে\s+আছে\s+কি)\s*\??\s*$")
 
 
 @dataclass(frozen=True)
@@ -61,6 +64,21 @@ class ChomuAgent:
                 backend="memory",
                 model="sqlite",
                 memory_saved=saved,
+            )
+
+        if _LIST_MEMORY_RE.match(user_text):
+            facts = self.memory.list_facts()
+            reply_text = (
+                "Nothing is saved in long-term memory yet."
+                if not facts
+                else "Saved facts: " + "; ".join(f"[{f.id}] {f.fact}" for f in facts)
+            )
+            return AgentReply(
+                text=reply_text,
+                mode=decision.mode,
+                tts_style=decision.tts_style,
+                backend="memory",
+                model="sqlite",
             )
 
         recalled = self.memory.recall(user_text)

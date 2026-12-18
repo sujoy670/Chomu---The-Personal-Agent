@@ -91,3 +91,50 @@ def test_cloud_llm_pii_guard_requires_explicit_permission() -> None:
     cloud = CloudLLMBackend(api_url="http://127.0.0.1:9", model="gpt-4o-mini", api_key="sk-local")
     with pytest.raises(CloudPermissionError):
         cloud.chat([{"role": "user", "content": "Email me at joy@example.com"}], allow_sensitive_cloud=False)
+
+
+def test_daemon_routes_llm_tool_tag_through_permission_gate(tmp_path: Path) -> None:
+    from chomu.brain import AgentMode, AgentReply
+
+    daemon = _make_daemon(tmp_path)
+    spoken: list[str] = []
+    daemon._speak_safe = lambda text, style="normal": spoken.append(text)  # type: ignore[method-assign]
+    daemon.verifier.verify = lambda *a, **kw: type("A", (), {"authenticated": False})()  # type: ignore[method-assign]
+    daemon.stt.transcribe = lambda *a, **kw: TranscriptionResult("check my laptop ram", "en", 0.9, 1.0)  # type: ignore[method-assign]
+    daemon.agent.handle_turn = lambda txt: AgentReply(  # type: ignore[method-assign]
+        text='[[TOOL:{"action":"system.status","args":{}}]]',
+        mode=AgentMode.NORMAL,
+        tts_style="normal",
+        backend="ollama",
+        model="test",
+    )
+
+    daemon._handle_utterance(_dummy_utt())
+    # Must NOT speak raw JSON tag; must block via PermissionGate/auth
+    assert not any("[[TOOL:" in msg for msg in spoken)
+    assert any("cancelled" in msg.lower() for msg in spoken)
+
+
+def test_cli_mute_unmute_status_and_memory_listing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from chomu.main import main
+
+    repo_root = Path(__file__).resolve().parents[2]
+    shutil.copytree(repo_root / "config", tmp_path / "config")
+    monkeypatch.setenv("CHOMU_ROOT", str(tmp_path))
+
+    assert main(["--mute"]) == 0
+    assert (tmp_path / "data" / "runtime" / "mute.flag").exists()
+    assert main(["--status"]) == 0
+    assert "muted=True" in capsys.readouterr().out
+    assert main(["--unmute"]) == 0
+    assert not (tmp_path / "data" / "runtime" / "mute.flag").exists()
+
+    # Memory list command works cleanly via ChomuAgent
+    daemon = _make_daemon(tmp_path / "daemon_mem")
+    daemon.agent.handle_turn("Remember that coffee has no sugar")
+    rep = daemon.agent.handle_turn("What do you remember?")
+    assert "coffee has no sugar" in rep.text

@@ -67,6 +67,7 @@ class FasterWhisperSTT(STTEngine):
         cpu_threads: int = 4,
         beam_size: int = 1,
         default_language: str | None = None,
+        initial_prompt: str | None = None,
         unload_idle_seconds: int = 60,
         logger: logging.Logger | None = None,
     ) -> None:
@@ -76,6 +77,7 @@ class FasterWhisperSTT(STTEngine):
         self.cpu_threads = cpu_threads
         self.beam_size = beam_size
         self.default_language = default_language
+        self.initial_prompt = initial_prompt
         self.unload_idle_seconds = unload_idle_seconds
         self._logger = logger
         self._model = None
@@ -130,6 +132,7 @@ class FasterWhisperSTT(STTEngine):
                 audio_f32,
                 beam_size=self.beam_size,
                 language=language if language is not None else self.default_language,
+                initial_prompt=self.initial_prompt,
                 vad_filter=False,
             )
             text = " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
@@ -170,6 +173,7 @@ def create_stt_engine(cfg: ChomuConfig, logger: logging.Logger | None = None) ->
         cpu_threads=profile.cpu_threads,
         beam_size=cfg.stt.beam_size,
         default_language=cfg.stt.language,
+        initial_prompt=cfg.stt.initial_prompt,
         unload_idle_seconds=profile.unload_idle_seconds,
         logger=logger,
     )

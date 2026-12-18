@@ -71,6 +71,7 @@ class STTSettings(BaseModel):
     compute_type: Literal["int8", "float32"] = "int8"
     beam_size: int = Field(default=1, ge=1, le=5)
     language: str | None = None
+    initial_prompt: str | None = "বাংলা এবং English কথোপকথন।"
 
 
 class VoiceAuthSettings(BaseModel):

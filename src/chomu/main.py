@@ -137,6 +137,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="Benchmark lazy-load RSS memory and latency across wakeword, TTS, STT, and speaker auth.",
     )
     parser.add_argument(
+        "--mute",
+        action="store_true",
+        help="Mute running Chomu daemon microphone via runtime mute flag.",
+    )
+    parser.add_argument(
+        "--unmute",
+        action="store_true",
+        help="Unmute running Chomu daemon microphone.",
+    )
+    parser.add_argument(
+        "--status",
+        action="store_true",
+        help="Show live daemon session state, mute state, and service status.",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         help="Print diagnostic output as JSON.",
@@ -146,15 +161,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def run_check(profile: ProfileName | None = None, as_json: bool = False) -> int:
     """Validate configuration, initialize runtime dirs, and run platform diagnostics."""
-    cfg = load_config(profile_override=profile)
-    platform_adapter = detect_platform()
-    platform_adapter.ensure_runtime_dirs((cfg.data_path, cfg.logs_path, cfg.models_path))
-
-    logger = get_logger(
-        logs_dir=cfg.logs_path,
-        level=cfg.logging.level,
-        redact=cfg.logging.redact_secrets,
-    )
+    cfg, platform_adapter, logger = _init_runtime(profile=profile)
     logger.info(
         "chomu_startup_check",
         extra={"extra_data": {"profile": cfg.app.active_profile, "platform": platform_adapter.name}},
@@ -205,14 +212,7 @@ def run_check(profile: ProfileName | None = None, as_json: bool = False) -> int:
 
 def run_listener(profile: ProfileName | None = None, listen_seconds: float | None = None) -> int:
     """Run continuous local wake-word listening loop (Phase 2)."""
-    cfg = load_config(profile_override=profile)
-    platform_adapter = detect_platform()
-    platform_adapter.ensure_runtime_dirs((cfg.data_path, cfg.logs_path, cfg.models_path))
-    logger = get_logger(
-        logs_dir=cfg.logs_path,
-        level=cfg.logging.level,
-        redact=cfg.logging.redact_secrets,
-    )
+    cfg, _, logger = _init_runtime(profile=profile)
     wakeword = create_wakeword_engine(cfg, logger=logger)
     silero_path = cfg.models_path / cfg.wakeword.models_subdir / "silero_vad.onnx"
     vad = create_vad(
@@ -267,14 +267,7 @@ def run_speak(
     style: str = "normal",
 ) -> int:
     """Synthesize and play speech via modular offline TTS, then unload and wipe RAM."""
-    cfg = load_config(profile_override=profile)
-    platform_adapter = detect_platform()
-    platform_adapter.ensure_runtime_dirs((cfg.data_path, cfg.logs_path, cfg.models_path))
-    logger = get_logger(
-        logs_dir=cfg.logs_path,
-        level=cfg.logging.level,
-        redact=cfg.logging.redact_secrets,
-    )
+    cfg, _, logger = _init_runtime(profile=profile)
     tts = create_tts_engine(cfg, logger=logger)
     try:
         synth = tts.synthesize(text=text, language=language, style=style)
@@ -287,14 +280,7 @@ def run_speak(
 
 def run_voice_roundtrip(text: str, profile: ProfileName | None = None, language: str | None = None) -> int:
     """Verify offline TTS -> RAM -> STT pipeline end-to-end with zero temp audio files."""
-    cfg = load_config(profile_override=profile)
-    platform_adapter = detect_platform()
-    platform_adapter.ensure_runtime_dirs((cfg.data_path, cfg.logs_path, cfg.models_path))
-    logger = get_logger(
-        logs_dir=cfg.logs_path,
-        level=cfg.logging.level,
-        redact=cfg.logging.redact_secrets,
-    )
+    cfg, _, logger = _init_runtime(profile=profile)
     tts = create_tts_engine(cfg, logger=logger)
     stt = create_stt_engine(cfg, logger=logger)
     synth = None
@@ -316,14 +302,7 @@ def run_voice_roundtrip(text: str, profile: ProfileName | None = None, language:
 
 def run_ask(text: str, profile: ProfileName | None = None) -> int:
     """Process one text turn via ChomuAgent and unload model cleanly."""
-    cfg = load_config(profile_override=profile)
-    platform_adapter = detect_platform()
-    platform_adapter.ensure_runtime_dirs((cfg.data_path, cfg.logs_path, cfg.models_path))
-    logger = get_logger(
-        logs_dir=cfg.logs_path,
-        level=cfg.logging.level,
-        redact=cfg.logging.redact_secrets,
-    )
+    cfg, _, logger = _init_runtime(profile=profile)
     agent = create_agent(cfg, logger=logger)
     try:
         reply = agent.handle_turn(text)
@@ -335,14 +314,7 @@ def run_ask(text: str, profile: ProfileName | None = None) -> int:
 
 def run_chat(profile: ProfileName | None = None) -> int:
     """Interactive text chat loop (Phase 4)."""
-    cfg = load_config(profile_override=profile)
-    platform_adapter = detect_platform()
-    platform_adapter.ensure_runtime_dirs((cfg.data_path, cfg.logs_path, cfg.models_path))
-    logger = get_logger(
-        logs_dir=cfg.logs_path,
-        level=cfg.logging.level,
-        redact=cfg.logging.redact_secrets,
-    )
+    cfg, _, logger = _init_runtime(profile=profile)
     agent = create_agent(cfg, logger=logger)
     print(f"{cfg.app.name} text chat ready (type 'exit' or Ctrl+C to quit).")
     try:
@@ -355,6 +327,9 @@ def run_chat(profile: ProfileName | None = None) -> int:
                 continue
             if user_text.lower() in {"exit", "quit"}:
                 break
+            if parse_tool_intent(user_text) is not None:
+                print("Chomu [security]> Protected system actions require voice authentication (--voice-tool or --daemon).")
+                continue
             try:
                 reply = agent.handle_turn(user_text)
                 print(f"Chomu [{reply.mode.value}]> {reply.text}")
@@ -385,10 +360,7 @@ def _record_mic_clip(sample_rate: int, frame_samples: int, seconds: float = 2.5)
 
 def run_setup_pin(profile: ProfileName | None = None) -> int:
     """Interactive hidden PIN enrollment (never echoes or logs PIN)."""
-    cfg = load_config(profile_override=profile)
-    platform_adapter = detect_platform()
-    platform_adapter.ensure_runtime_dirs((cfg.data_path, cfg.logs_path, cfg.models_path))
-    logger = get_logger(logs_dir=cfg.logs_path, level=cfg.logging.level, redact=cfg.logging.redact_secrets)
+    cfg, _, logger = _init_runtime(profile=profile)
     pin_mgr = create_pin_manager(cfg, logger=logger)
     pin1 = getpass.getpass("Enter new PIN (min 4 chars): ")
     pin2 = getpass.getpass("Confirm new PIN: ")
@@ -407,10 +379,7 @@ def run_setup_pin(profile: ProfileName | None = None) -> int:
 
 def run_enroll_voice(profile: ProfileName | None = None) -> int:
     """Interactive owner voiceprint enrollment; raw audio buffers are wiped immediately."""
-    cfg = load_config(profile_override=profile)
-    platform_adapter = detect_platform()
-    platform_adapter.ensure_runtime_dirs((cfg.data_path, cfg.logs_path, cfg.models_path))
-    logger = get_logger(logs_dir=cfg.logs_path, level=cfg.logging.level, redact=cfg.logging.redact_secrets)
+    cfg, _, logger = _init_runtime(profile=profile)
     verifier = create_speaker_verifier(cfg, logger=logger)
     replace_ok = False
     if verifier.has_profile():
@@ -438,10 +407,7 @@ def run_enroll_voice(profile: ProfileName | None = None) -> int:
 
 def run_verify_voice(profile: ProfileName | None = None) -> int:
     """Record one short mic sample and test fail-closed speaker verification."""
-    cfg = load_config(profile_override=profile)
-    platform_adapter = detect_platform()
-    platform_adapter.ensure_runtime_dirs((cfg.data_path, cfg.logs_path, cfg.models_path))
-    logger = get_logger(logs_dir=cfg.logs_path, level=cfg.logging.level, redact=cfg.logging.redact_secrets)
+    cfg, _, logger = _init_runtime(profile=profile)
     verifier = create_speaker_verifier(cfg, logger=logger)
     input("Press Enter and speak for 2.5s to verify speaker...")
     clip = _record_mic_clip(cfg.audio.sample_rate, cfg.audio.frame_samples, seconds=2.5)
@@ -498,10 +464,7 @@ def run_reset_voice(profile: ProfileName | None = None) -> int:
 
 def run_voice_tool(profile: ProfileName | None = None) -> int:
     """Capture spoken command -> verify speaker -> STT -> permission gate -> execute tool."""
-    cfg = load_config(profile_override=profile)
-    platform_adapter = detect_platform()
-    platform_adapter.ensure_runtime_dirs((cfg.data_path, cfg.logs_path, cfg.models_path))
-    logger = get_logger(logs_dir=cfg.logs_path, level=cfg.logging.level, redact=cfg.logging.redact_secrets)
+    cfg, _, logger = _init_runtime(profile=profile)
 
     verifier = create_speaker_verifier(cfg, logger=logger)
     stt = create_stt_engine(cfg, logger=logger)
@@ -555,10 +518,7 @@ def run_voice_tool(profile: ProfileName | None = None) -> int:
 
 def run_daemon(profile: ProfileName | None = None, listen_seconds: float | None = None) -> int:
     """Run headless background voice daemon."""
-    cfg = load_config(profile_override=profile)
-    platform_adapter = detect_platform()
-    platform_adapter.ensure_runtime_dirs((cfg.data_path, cfg.logs_path, cfg.models_path))
-    logger = get_logger(logs_dir=cfg.logs_path, level=cfg.logging.level, redact=cfg.logging.redact_secrets)
+    cfg, _, logger = _init_runtime(profile=profile)
     daemon = ChomuDaemon(cfg, logger=logger)
     return daemon.run(max_seconds=listen_seconds)
 
@@ -638,10 +598,46 @@ def run_benchmark(profile: ProfileName | None = None) -> int:
     return 0
 
 
+def run_mute(muted: bool, profile: ProfileName | None = None) -> int:
+    """Toggle daemon microphone mute flag file safely."""
+    cfg, _, logger = _init_runtime(profile=profile)
+    flag = cfg.data_path / "runtime" / "mute.flag"
+    flag.parent.mkdir(parents=True, exist_ok=True)
+    if muted:
+        flag.write_text("muted", encoding="utf-8")
+        logger.info("mic_mute_flag_set")
+        print("Microphone muted.")
+    else:
+        flag.unlink(missing_ok=True)
+        logger.info("mic_mute_flag_cleared")
+        print("Microphone unmuted.")
+    return 0
+
+
+def run_status(profile: ProfileName | None = None) -> int:
+    """Show daemon session state, mute flag, and OS service status."""
+    cfg, _, _ = _init_runtime(profile=profile)
+    state_file = cfg.data_path / "runtime" / "session_state.json"
+    mute_flag = cfg.data_path / "runtime" / "mute.flag"
+    session = json.loads(state_file.read_text(encoding="utf-8")) if state_file.exists() else {}
+    svc = get_service_manager(project_root=cfg.project_root).status()
+    print(
+        f"[chomu:status] service={svc.backend} installed={svc.installed} active={svc.active} "
+        f"muted={mute_flag.exists()} session_state={session.get('state', 'stopped')}"
+    )
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.mute:
+            return run_mute(True, profile=args.profile)
+        if args.unmute:
+            return run_mute(False, profile=args.profile)
+        if args.status:
+            return run_status(profile=args.profile)
         if args.benchmark:
             return run_benchmark(profile=args.profile)
         if args.daemon:

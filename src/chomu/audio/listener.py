@@ -55,7 +55,9 @@ class ContinuousListener:
         retry_backoff_seconds: float = 1.0,
         logger: logging.Logger | None = None,
         on_state_change: Callable[[ListenerState], None] | None = None,
+        on_wake: Callable[[WakeWordHit], None] | None = None,
         on_utterance: Callable[[CapturedUtterance], None] | None = None,
+        external_mute_check: Callable[[], bool] | None = None,
     ) -> None:
         self._stream_factory = stream_factory
         self._wakeword = wakeword
@@ -66,7 +68,9 @@ class ContinuousListener:
         self.retry_backoff_seconds = retry_backoff_seconds
         self._logger = logger
         self._on_state_change = on_state_change
+        self._on_wake = on_wake
         self._on_utterance = on_utterance
+        self._external_mute_check = external_mute_check
 
         frame_ms = max(1, int(round((frame_samples / sample_rate) * 1000)))
         self._pre_roll_frames = max(0, pre_roll_ms // frame_ms)
@@ -172,6 +176,12 @@ class ContinuousListener:
                 while not self._stop_event.is_set():
                     if deadline is not None and time.monotonic() >= deadline:
                         break
+                    if self._external_mute_check is not None:
+                        ext_muted = self._external_mute_check()
+                        if ext_muted and not self._muted:
+                            self.mute()
+                        elif not ext_muted and self._muted:
+                            self.unmute()
                     frame = stream.read_frame()
                     if self._muted:
                         pre_roll.clear()
@@ -198,6 +208,8 @@ class ContinuousListener:
                                     }
                                 },
                             )
+                        if self._on_wake:
+                            self._on_wake(hit)
                         self._capture_utterance(stream, pre_roll, hit)
                 break
             except (AudioDeviceError, ChomuError) as exc:

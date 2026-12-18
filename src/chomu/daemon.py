@@ -21,7 +21,7 @@ from chomu.audio import (
     create_wakeword_engine,
     wipe_audio_buffer,
 )
-from chomu.brain import create_agent, create_stt_engine, create_tts_engine, play_audio
+from chomu.brain import AgentMode, create_agent, create_stt_engine, create_tts_engine, play_audio
 from chomu.config import ChomuConfig
 from chomu.errors import AuthenticationError, ChomuError
 from chomu.security import ActionRisk, create_speaker_verifier
@@ -46,6 +46,7 @@ class ChomuDaemon:
         self._stop_requested = threading.Event()
         self.protected_tools_disabled = False
         self._session_state_path = cfg.data_path / "runtime" / "session_state.json"
+        self._mute_flag_path = cfg.data_path / "runtime" / "mute.flag"
         apply_thread_limits(cfg.current_profile.cpu_threads)
         self.monitor = ResourceMonitor(
             max_process_ram_mb=cfg.current_profile.max_ram_mb,
@@ -82,8 +83,29 @@ class ChomuDaemon:
             retry_backoff_seconds=cfg.audio.retry_backoff_seconds,
             logger=logger,
             on_state_change=self._record_session_state,
+            on_wake=self._acknowledge_wake,
             on_utterance=self._handle_utterance,
+            external_mute_check=self._is_mute_flag_set,
         )
+
+    def _is_mute_flag_set(self) -> bool:
+        return self._mute_flag_path.exists()
+
+    def _acknowledge_wake(self, _hit) -> None:
+        """Short low-latency audio chime varying by recent conversational mode."""
+        try:
+            import sounddevice as sd
+
+            sr = 16000
+            t = np.linspace(0.0, 0.12, int(sr * 0.12), endpoint=False, dtype=np.float32)
+            env = np.sin(np.pi * t / 0.12)
+            if self.agent.router.current_mode == AgentMode.CUSTOM_MODE:
+                tone = (0.12 * env * (np.sin(2 * np.pi * 392 * t) + 0.5 * np.sin(2 * np.pi * 494 * t)))
+            else:
+                tone = 0.15 * env * np.sin(2 * np.pi * 587.3 * t)
+            sd.play(tone.astype(np.float32), samplerate=sr, blocking=True)
+        except Exception:
+            pass
 
     def _record_session_state(self, state: ListenerState) -> None:
         """Persist non-sensitive session indicator (idle/listening/muted/capturing)."""
@@ -149,52 +171,22 @@ class ChomuDaemon:
                 return
 
             if _MUTE_CMD_RE.match(user_text):
+                self._mute_flag_path.parent.mkdir(parents=True, exist_ok=True)
+                self._mute_flag_path.write_text("muted", encoding="utf-8")
                 self.listener.mute()
                 self._speak_safe("Microphone muted.")
                 return
 
             intent = parse_tool_intent(user_text)
             if intent is not None:
-                if self.protected_tools_disabled or auth is None or not auth.authenticated:
-                    self._speak_safe("Voice authentication unavailable or failed. System action cancelled.")
-                    return
-
-                pending = self.tool_runner.request(intent, mode=self.agent.router.current_mode)
-                self._speak_safe(pending.prompt_text, style=self.agent.router.route(user_text).tts_style)
-
-                conf_clip = self._capture_confirmation_clip()
-                try:
-                    conf_auth = self.verifier.verify(conf_clip, sample_rate=self.cfg.audio.sample_rate)
-                    self.verifier.backend.unload()
-                    if not conf_auth.authenticated:
-                        self._speak_safe("Voice confirmation failed. Action cancelled.")
-                        return
-                    conf_text = self.stt.transcribe(conf_clip, sample_rate=self.cfg.audio.sample_rate).text
-                    self.stt.unload()
-                finally:
-                    wipe_audio_buffer(conf_clip)
-
-                pin_val: str | None = None
-                if (
-                    self.cfg.security.pin.enabled_for_sensitive
-                    and pending.risk in {ActionRisk.SENSITIVE, ActionRisk.DESTRUCTIVE}
-                ):
-                    if self._pin_provider is None:
-                        self._speak_safe("PIN verification is required in an interactive session.")
-                        return
-                    pin_val = self._pin_provider(pending.action_id)
-
-                res = self.tool_runner.confirm_and_run(
-                    pending,
-                    response_text=conf_text,
-                    owner_voice_verified=True,
-                    pin=pin_val,
-                    mode=self.agent.router.current_mode,
-                )
-                self._speak_safe(res.confirmation_message)
+                self._execute_tool_intent(intent, auth=auth, user_text=user_text)
                 return
 
             reply = self.agent.handle_turn(user_text)
+            llm_intent = parse_tool_intent(reply.text)
+            if llm_intent is not None:
+                self._execute_tool_intent(llm_intent, auth=auth, user_text=user_text)
+                return
             self._speak_safe(reply.text, style=reply.tts_style)
         except ChomuError as exc:
             if self._logger:
@@ -209,6 +201,45 @@ class ChomuDaemon:
             self.monitor.enforce_budget(
                 unload_callbacks=(self.stt.unload, self.tts.unload, self.verifier.backend.unload),
             )
+
+    def _execute_tool_intent(self, intent, *, auth, user_text: str) -> None:
+        if self.protected_tools_disabled or auth is None or not auth.authenticated:
+            self._speak_safe("Voice authentication unavailable or failed. System action cancelled.")
+            return
+
+        pending = self.tool_runner.request(intent, mode=self.agent.router.current_mode)
+        self._speak_safe(pending.prompt_text, style=self.agent.router.route(user_text).tts_style)
+
+        conf_clip = self._capture_confirmation_clip()
+        try:
+            conf_auth = self.verifier.verify(conf_clip, sample_rate=self.cfg.audio.sample_rate)
+            self.verifier.backend.unload()
+            if not conf_auth.authenticated:
+                self._speak_safe("Voice confirmation failed. Action cancelled.")
+                return
+            conf_text = self.stt.transcribe(conf_clip, sample_rate=self.cfg.audio.sample_rate).text
+            self.stt.unload()
+        finally:
+            wipe_audio_buffer(conf_clip)
+
+        pin_val: str | None = None
+        if (
+            self.cfg.security.pin.enabled_for_sensitive
+            and pending.risk in {ActionRisk.SENSITIVE, ActionRisk.DESTRUCTIVE}
+        ):
+            if self._pin_provider is None:
+                self._speak_safe("PIN verification is required in an interactive session.")
+                return
+            pin_val = self._pin_provider(pending.action_id)
+
+        res = self.tool_runner.confirm_and_run(
+            pending,
+            response_text=conf_text,
+            owner_voice_verified=True,
+            pin=pin_val,
+            mode=self.agent.router.current_mode,
+        )
+        self._speak_safe(res.confirmation_message)
 
     def request_shutdown(self) -> None:
         self._stop_requested.set()

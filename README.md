@@ -60,7 +60,9 @@ uv run chomu --voice-tool
 # Run Phase 7 background daemon & auto-start service (Linux systemd / Windows Task Scheduler)
 uv run chomu --service install
 uv run chomu --service start
-uv run chomu --service status
+uv run chomu --status
+uv run chomu --mute
+uv run chomu --unmute
 uv run chomu --service stop
 uv run chomu --service uninstall
 
