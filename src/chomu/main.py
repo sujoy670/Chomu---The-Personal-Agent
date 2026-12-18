@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import asdict
+import getpass
 import json
 import sys
 from typing import Sequence
+
+import numpy as np
 
 from chomu import __version__
 from chomu.audio import (
@@ -21,6 +24,7 @@ from chomu.brain import create_agent, create_stt_engine, create_tts_engine, play
 from chomu.config import ProfileName, load_config
 from chomu.errors import ChomuError
 from chomu.platform import detect_platform
+from chomu.security import create_pin_manager, create_speaker_verifier
 from chomu.telemetry import get_logger
 
 
@@ -83,6 +87,21 @@ def build_parser() -> argparse.ArgumentParser:
         "--chat",
         action="store_true",
         help="Start interactive text chat loop with ChomuAgent.",
+    )
+    parser.add_argument(
+        "--setup-pin",
+        action="store_true",
+        help="Configure hashed security PIN for sensitive/destructive actions.",
+    )
+    parser.add_argument(
+        "--enroll-voice",
+        action="store_true",
+        help="Record multiple mic samples to enroll owner voiceprint (stores embeddings only).",
+    )
+    parser.add_argument(
+        "--verify-voice",
+        action="store_true",
+        help="Record a short mic sample and verify against enrolled owner voiceprint.",
     )
     parser.add_argument(
         "--json",
@@ -315,6 +334,96 @@ def run_chat(profile: ProfileName | None = None) -> int:
         agent.shutdown()
 
 
+def _record_mic_clip(sample_rate: int, frame_samples: int, seconds: float = 2.5) -> np.ndarray:
+    """Capture a short mono int16 clip in RAM only (caller must wipe after use)."""
+    stream = SoundDeviceStream(sample_rate=sample_rate, frame_samples=frame_samples)
+    total_frames = max(1, int((seconds * sample_rate) / frame_samples))
+    frames: list[np.ndarray] = []
+    stream.open()
+    try:
+        for _ in range(total_frames):
+            frames.append(stream.read_frame().copy())
+        return np.concatenate(frames) if frames else np.empty(0, dtype=np.int16)
+    finally:
+        for frame in frames:
+            wipe_audio_buffer(frame)
+        stream.close()
+
+
+def run_setup_pin(profile: ProfileName | None = None) -> int:
+    """Interactive hidden PIN enrollment (never echoes or logs PIN)."""
+    cfg = load_config(profile_override=profile)
+    platform_adapter = detect_platform()
+    platform_adapter.ensure_runtime_dirs((cfg.data_path, cfg.logs_path, cfg.models_path))
+    logger = get_logger(logs_dir=cfg.logs_path, level=cfg.logging.level, redact=cfg.logging.redact_secrets)
+    pin_mgr = create_pin_manager(cfg, logger=logger)
+    pin1 = getpass.getpass("Enter new PIN (min 4 chars): ")
+    pin2 = getpass.getpass("Confirm new PIN: ")
+    if pin1 != pin2:
+        print("Error: PIN entries do not match.", file=sys.stderr)
+        return 1
+    if pin_mgr.is_configured():
+        cur = getpass.getpass("Enter current PIN to authorize reset: ")
+        pin_mgr.reset_pin(pin1, current_pin=cur)
+        print("PIN reset successfully (hashed).")
+    else:
+        pin_mgr.setup_pin(pin1)
+        print("PIN configured successfully (hashed).")
+    return 0
+
+
+def run_enroll_voice(profile: ProfileName | None = None) -> int:
+    """Interactive owner voiceprint enrollment; raw audio buffers are wiped immediately."""
+    cfg = load_config(profile_override=profile)
+    platform_adapter = detect_platform()
+    platform_adapter.ensure_runtime_dirs((cfg.data_path, cfg.logs_path, cfg.models_path))
+    logger = get_logger(logs_dir=cfg.logs_path, level=cfg.logging.level, redact=cfg.logging.redact_secrets)
+    verifier = create_speaker_verifier(cfg, logger=logger)
+    replace_ok = False
+    if verifier.has_profile():
+        pin_mgr = create_pin_manager(cfg, logger=logger)
+        pin = getpass.getpass("Existing voice profile found. Enter PIN to authorize replacement: ")
+        replace_ok = pin_mgr.is_configured() and pin_mgr.verify_pin(pin)
+        if not replace_ok:
+            print("Error: Owner authorization failed.", file=sys.stderr)
+            return 1
+
+    count = cfg.security.voice_auth.min_enrollment_samples
+    samples: list[np.ndarray] = []
+    try:
+        for i in range(count):
+            input(f"Press Enter and speak clearly for 2.5s (sample {i + 1}/{count})...")
+            samples.append(_record_mic_clip(cfg.audio.sample_rate, cfg.audio.frame_samples, seconds=2.5))
+        vp = verifier.enroll(samples, sample_rate=cfg.audio.sample_rate, replace_authorized=replace_ok)
+        print(f"Voice profile enrolled ({vp.sample_count} samples, threshold={vp.threshold}).")
+        return 0
+    finally:
+        for buf in samples:
+            wipe_audio_buffer(buf)
+        verifier.backend.unload()
+
+
+def run_verify_voice(profile: ProfileName | None = None) -> int:
+    """Record one short mic sample and test fail-closed speaker verification."""
+    cfg = load_config(profile_override=profile)
+    platform_adapter = detect_platform()
+    platform_adapter.ensure_runtime_dirs((cfg.data_path, cfg.logs_path, cfg.models_path))
+    logger = get_logger(logs_dir=cfg.logs_path, level=cfg.logging.level, redact=cfg.logging.redact_secrets)
+    verifier = create_speaker_verifier(cfg, logger=logger)
+    input("Press Enter and speak for 2.5s to verify speaker...")
+    clip = _record_mic_clip(cfg.audio.sample_rate, cfg.audio.frame_samples, seconds=2.5)
+    try:
+        res = verifier.verify(clip, sample_rate=cfg.audio.sample_rate)
+        print(
+            f"[chomu:auth] authenticated={res.authenticated} score={res.score:.3f} "
+            f"cutoff={res.threshold_used:.3f} reason={res.reason}"
+        )
+        return 0 if res.authenticated else 1
+    finally:
+        wipe_audio_buffer(clip)
+        verifier.backend.unload()
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -338,6 +447,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             return run_ask(text=args.ask, profile=args.profile)
         if args.chat:
             return run_chat(profile=args.profile)
+        if args.setup_pin:
+            return run_setup_pin(profile=args.profile)
+        if args.enroll_voice:
+            return run_enroll_voice(profile=args.profile)
+        if args.verify_voice:
+            return run_verify_voice(profile=args.profile)
         return run_check(profile=args.profile, as_json=args.json)
     except ChomuError as exc:
         print(f"Error: {exc}", file=sys.stderr)

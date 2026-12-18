@@ -73,16 +73,34 @@ class STTSettings(BaseModel):
     language: str | None = None
 
 
+class VoiceAuthSettings(BaseModel):
+    engine: Literal["sherpa_onnx"] = "sherpa_onnx"
+    model_name: str = "wespeaker_en_voxceleb_CAM++.onnx"
+    model_url: str = (
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
+        "speaker-recongition-models/wespeaker_en_voxceleb_CAM++.onnx"
+    )
+    models_subdir: str = "speaker"
+    auto_download: bool = True
+    default_threshold: float = Field(default=0.65, ge=0.3, le=0.95)
+    uncertain_margin: float = Field(default=0.05, ge=0.0, le=0.25)
+    min_enrollment_samples: int = Field(default=3, ge=2, le=10)
+    min_audio_seconds: float = Field(default=1.0, ge=0.5, le=5.0)
+    spoofing_checks_enabled: bool = True
+
+
 class PinSettings(BaseModel):
     enabled_for_sensitive: bool = True
-    max_attempts: int = Field(ge=1, le=10, default=3)
-    lockout_seconds: int = Field(ge=10, default=300)
+    min_length: int = Field(default=4, ge=4, le=32)
+    max_attempts: int = Field(default=3, ge=1, le=10)
+    lockout_seconds: int = Field(default=300, ge=10)
 
 
 class SecuritySettings(BaseModel):
     voice_auth_fail_closed: bool = True
+    voice_auth: VoiceAuthSettings = Field(default_factory=VoiceAuthSettings)
     pin: PinSettings = Field(default_factory=PinSettings)
-    confirmation_timeout_seconds: int = Field(ge=5, default=20)
+    confirmation_timeout_seconds: int = Field(default=20, ge=5)
 
 
 class PrivacySettings(BaseModel):

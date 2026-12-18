@@ -23,6 +23,11 @@ uv run chomu --profile low --voice-roundtrip "System check complete"
 uv run chomu --ask "Hello Chomu"
 uv run chomu --chat
 
+# Run Phase 5 security setup (hashed PIN & local owner voiceprint enrollment)
+uv run chomu --setup-pin
+uv run chomu --enroll-voice
+uv run chomu --verify-voice
+
 # Run unit and integration tests
 uv run pytest -v
 ```
@@ -42,5 +47,6 @@ uv run pytest -v
 - Secrets (such as `CHOMU_CLOUD_API_KEY`) are read only from environment variables and automatically redacted from logs.
 
 ## Current Limitations
-- Speaker verification (ECAPA-TDNN), LLM brain, permission gate, and auto-start services are scheduled for Phases 4–10.
+- Speaker verification (`sherpa-onnx` neural speaker embeddings + acoustic liveness checks) is **probabilistic** and does not guarantee protection against every replay or advanced voice-cloning attack.
+- System tool execution, OS auto-start services, and final hardening are scheduled for Phases 6–10.
 - Local LLM requires `ollama` (not yet installed on this host).

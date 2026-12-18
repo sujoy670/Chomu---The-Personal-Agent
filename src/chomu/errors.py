@@ -39,3 +39,15 @@ class LLMUnavailableError(ChomuError):
 
 class MemoryError(ChomuError):
     """Raised when long-term SQLite memory operations fail."""
+
+
+class AuthenticationError(ChomuError):
+    """Raised when speaker or PIN authentication fails or is unconfigured."""
+
+
+class PinLockoutError(AuthenticationError):
+    """Raised when too many failed PIN attempts trigger temporary lockout."""
+
+
+class PermissionDeniedError(ChomuError):
+    """Raised when a system action is denied, ambiguous, expired, or not allowlisted."""

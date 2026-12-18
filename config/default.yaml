@@ -70,8 +70,20 @@ stt:
 
 security:
   voice_auth_fail_closed: true
+  voice_auth:
+    engine: "sherpa_onnx"
+    model_name: "wespeaker_en_voxceleb_CAM++.onnx"
+    model_url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_CAM++.onnx"
+    models_subdir: "speaker"
+    auto_download: true
+    default_threshold: 0.65
+    uncertain_margin: 0.05
+    min_enrollment_samples: 3
+    min_audio_seconds: 1.0
+    spoofing_checks_enabled: true
   pin:
     enabled_for_sensitive: true
+    min_length: 4
     max_attempts: 3
     lockout_seconds: 300
   confirmation_timeout_seconds: 20

@@ -17,6 +17,7 @@ dependencies = [
     "psutil==6.1.1",
     "pydantic==2.10.6",
     "PyYAML==6.0.2",
+    "sherpa-onnx==2.0.4",
     "sounddevice==0.5.6",
 ]
 
