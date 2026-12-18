@@ -9,6 +9,7 @@ __pycache__/
 # Secrets & local state (never commit)
 .env
 .env.*
+!.env.example
 *.key
 *.pem
 data/voiceprint/
