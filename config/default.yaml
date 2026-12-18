@@ -1,0 +1,66 @@
+# Chomu Default Configuration (Project-root relative paths only)
+app:
+  name: "Chomu"
+  wake_aliases:
+    - "Chomu"
+    - "চমু"
+    - "চমূ"
+    - "Chomoo"
+  active_profile: "balanced"
+
+paths:
+  data_dir: "data"
+  logs_dir: "logs"
+  models_dir: "models"
+  prompts_dir: "config/prompts"
+
+profiles:
+  low:
+    max_ram_mb: 1536
+    cpu_threads: 2
+    stt_model: "tiny"
+    llm_model: "qwen2.5:1.5b-instruct-q4_K_M"
+    unload_idle_seconds: 20
+  balanced:
+    max_ram_mb: 2560
+    cpu_threads: 4
+    stt_model: "base"
+    llm_model: "qwen2.5:1.5b-instruct-q4_K_M"
+    unload_idle_seconds: 60
+  performance:
+    max_ram_mb: 4096
+    cpu_threads: 6
+    stt_model: "small"
+    llm_model: "qwen2.5:3b-instruct-q4_K_M"
+    unload_idle_seconds: 180
+
+llm:
+  local_only: true
+  provider: "ollama"
+  ollama_url: "http://127.0.0.1:11434"
+  cloud_fallback_enabled: false
+  require_permission_for_cloud: true
+  cloud_api_key_env: "CHOMU_CLOUD_API_KEY"
+
+tts:
+  engine: "piper"
+  require_permission_for_cloud: true
+  voices:
+    en: "en_US-amy-medium"
+    bn: "bn_BD-custom-medium"
+
+security:
+  voice_auth_fail_closed: true
+  pin:
+    enabled_for_sensitive: true
+    max_attempts: 3
+    lockout_seconds: 300
+  confirmation_timeout_seconds: 20
+
+privacy:
+  store_raw_audio: false
+  default_long_term_memory: false
+
+logging:
+  level: "INFO"
+  redact_secrets: true

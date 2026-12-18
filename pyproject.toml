@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=75.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chomu"
+version = "0.1.0"
+description = "Portable, privacy-first personal voice AI agent"
+readme = "docs/PHASE_0_ARCHITECTURE.md"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "psutil==6.1.1",
+    "pydantic==2.10.6",
+    "PyYAML==6.0.2",
+]
+
+[project.scripts]
+chomu = "chomu.main:main"
+
+[dependency-groups]
+dev = [
+    "pytest==8.3.5",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
