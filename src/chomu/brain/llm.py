@@ -11,6 +11,7 @@ import urllib.request
 
 from chomu.config import ChomuConfig
 from chomu.errors import CloudPermissionError, LLMUnavailableError
+from chomu.telemetry import redact_text
 
 
 @dataclass(frozen=True)
@@ -129,6 +130,11 @@ class CloudLLMBackend(LLMBackend):
     def chat(self, messages: list[dict[str, str]]) -> LLMResponse:
         if not self._api_key:
             raise CloudPermissionError("Cloud API key environment variable is not set.")
+        for msg in messages:
+            if "[REDACTED]" in redact_text(str(msg.get("content", ""))):
+                raise CloudPermissionError(
+                    "Refusing to send message containing secrets, tokens, or PINs to Cloud LLM."
+                )
         payload = {"model": self.model, "messages": messages}
         try:
             data = _post_json(

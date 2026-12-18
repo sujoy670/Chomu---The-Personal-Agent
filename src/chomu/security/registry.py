@@ -10,7 +10,7 @@ from typing import Any, Callable
 
 from chomu.errors import PermissionDeniedError
 
-_UNSAFE_SHELL_RE = re.compile(r"[;&|`$><\n\r]|\$\(|/\*|\*")
+_UNSAFE_SHELL_RE = re.compile(r"[;&|`$><\n\r\x00]|\$\(|/\*|\*|%2e%2e", re.IGNORECASE)
 
 
 class ActionRisk(str, Enum):

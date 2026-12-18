@@ -49,11 +49,13 @@ class PinManager:
 
     def _write_state(self, state: dict) -> None:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        self.state_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+        tmp = self.state_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
         try:
-            os.chmod(self.state_path, 0o600)
+            os.chmod(tmp, 0o600)
         except OSError:
             pass
+        tmp.replace(self.state_path)
 
     def _validate_pin_format(self, pin: str) -> str:
         cleaned = pin.strip()

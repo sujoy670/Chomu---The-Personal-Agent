@@ -183,11 +183,13 @@ class SpeakerVerifier:
 
     def _save_profile(self, profile: VoiceProfile) -> None:
         self.profile_path.parent.mkdir(parents=True, exist_ok=True)
-        self.profile_path.write_text(json.dumps(asdict(profile), indent=2), encoding="utf-8")
+        tmp = self.profile_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(asdict(profile), indent=2), encoding="utf-8")
         try:
-            os.chmod(self.profile_path, 0o600)
+            os.chmod(tmp, 0o600)
         except OSError:
             pass
+        tmp.replace(self.profile_path)
 
     def enroll(
         self,
