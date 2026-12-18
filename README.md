@@ -19,6 +19,10 @@ uv run chomu --speak "Hello, I am Chomu."
 uv run chomu --speak "আমি কি এটা করে দিব?" --voice-lang bn
 uv run chomu --profile low --voice-roundtrip "System check complete"
 
+# Run Phase 4 local LLM brain & opt-in memory chat (requires Ollama running locally)
+uv run chomu --ask "Hello Chomu"
+uv run chomu --chat
+
 # Run unit and integration tests
 uv run pytest -v
 ```

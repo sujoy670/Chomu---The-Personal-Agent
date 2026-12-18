@@ -39,9 +39,18 @@ class LLMSettings(BaseModel):
     local_only: bool = True
     provider: str = "ollama"
     ollama_url: str = "http://127.0.0.1:11434"
+    request_timeout_seconds: int = Field(default=30, ge=5)
     cloud_fallback_enabled: bool = False
     require_permission_for_cloud: bool = True
+    cloud_api_url: str = "https://api.openai.com/v1/chat/completions"
+    cloud_model: str = "gpt-4o-mini"
     cloud_api_key_env: str = "CHOMU_CLOUD_API_KEY"
+
+
+class MemorySettings(BaseModel):
+    short_term_max_turns: int = Field(default=8, ge=1, le=50)
+    db_filename: str = "memory.sqlite3"
+    max_recall_items: int = Field(default=5, ge=1, le=20)
 
 
 class TTSSettings(BaseModel):
@@ -113,6 +122,7 @@ class ChomuConfig(BaseModel):
     paths: PathSettings
     profiles: dict[ProfileName, ProfileSettings]
     llm: LLMSettings
+    memory: MemorySettings = Field(default_factory=MemorySettings)
     tts: TTSSettings
     stt: STTSettings = Field(default_factory=STTSettings)
     security: SecuritySettings

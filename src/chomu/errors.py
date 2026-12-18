@@ -31,3 +31,11 @@ class TTSError(ChomuError):
 
 class CloudPermissionError(ChomuError):
     """Raised when a cloud service is invoked without explicit user permission."""
+
+
+class LLMUnavailableError(ChomuError):
+    """Raised when the local LLM backend is unreachable or model is missing."""
+
+
+class MemoryError(ChomuError):
+    """Raised when long-term SQLite memory operations fail."""

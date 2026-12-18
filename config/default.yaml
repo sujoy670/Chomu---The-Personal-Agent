@@ -38,9 +38,17 @@ llm:
   local_only: true
   provider: "ollama"
   ollama_url: "http://127.0.0.1:11434"
+  request_timeout_seconds: 30
   cloud_fallback_enabled: false
   require_permission_for_cloud: true
+  cloud_api_url: "https://api.openai.com/v1/chat/completions"
+  cloud_model: "gpt-4o-mini"
   cloud_api_key_env: "CHOMU_CLOUD_API_KEY"
+
+memory:
+  short_term_max_turns: 8
+  db_filename: "memory.sqlite3"
+  max_recall_items: 5
 
 tts:
   engine: "piper"

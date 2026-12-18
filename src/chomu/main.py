@@ -17,7 +17,7 @@ from chomu.audio import (
     create_wakeword_engine,
     wipe_audio_buffer,
 )
-from chomu.brain import create_stt_engine, create_tts_engine, play_audio
+from chomu.brain import create_agent, create_stt_engine, create_tts_engine, play_audio
 from chomu.config import ProfileName, load_config
 from chomu.errors import ChomuError
 from chomu.platform import detect_platform
@@ -72,6 +72,17 @@ def build_parser() -> argparse.ArgumentParser:
         type=str,
         default=None,
         help="Offline TTS -> RAM -> faster-whisper STT verification without disk audio.",
+    )
+    parser.add_argument(
+        "--ask",
+        type=str,
+        default=None,
+        help="Send a single text prompt to ChomuAgent (local Ollama + dual-mode + opt-in memory).",
+    )
+    parser.add_argument(
+        "--chat",
+        action="store_true",
+        help="Start interactive text chat loop with ChomuAgent.",
     )
     parser.add_argument(
         "--json",
@@ -251,6 +262,59 @@ def run_voice_roundtrip(text: str, profile: ProfileName | None = None, language:
         stt.unload()
 
 
+def run_ask(text: str, profile: ProfileName | None = None) -> int:
+    """Process one text turn via ChomuAgent and unload model cleanly."""
+    cfg = load_config(profile_override=profile)
+    platform_adapter = detect_platform()
+    platform_adapter.ensure_runtime_dirs((cfg.data_path, cfg.logs_path, cfg.models_path))
+    logger = get_logger(
+        logs_dir=cfg.logs_path,
+        level=cfg.logging.level,
+        redact=cfg.logging.redact_secrets,
+    )
+    agent = create_agent(cfg, logger=logger)
+    try:
+        reply = agent.handle_turn(text)
+        print(f"[{reply.mode.value} | {reply.backend}:{reply.model}] {reply.text}")
+        return 0
+    finally:
+        agent.shutdown()
+
+
+def run_chat(profile: ProfileName | None = None) -> int:
+    """Interactive text chat loop (Phase 4)."""
+    cfg = load_config(profile_override=profile)
+    platform_adapter = detect_platform()
+    platform_adapter.ensure_runtime_dirs((cfg.data_path, cfg.logs_path, cfg.models_path))
+    logger = get_logger(
+        logs_dir=cfg.logs_path,
+        level=cfg.logging.level,
+        redact=cfg.logging.redact_secrets,
+    )
+    agent = create_agent(cfg, logger=logger)
+    print(f"{cfg.app.name} text chat ready (type 'exit' or Ctrl+C to quit).")
+    try:
+        while True:
+            try:
+                user_text = input("You> ").strip()
+            except EOFError:
+                break
+            if not user_text:
+                continue
+            if user_text.lower() in {"exit", "quit"}:
+                break
+            try:
+                reply = agent.handle_turn(user_text)
+                print(f"Chomu [{reply.mode.value}]> {reply.text}")
+            except ChomuError as exc:
+                print(f"Chomu [error]> {exc}", file=sys.stderr)
+        return 0
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        agent.shutdown()
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -270,6 +334,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 profile=args.profile,
                 language=args.voice_lang,
             )
+        if args.ask is not None:
+            return run_ask(text=args.ask, profile=args.profile)
+        if args.chat:
+            return run_chat(profile=args.profile)
         return run_check(profile=args.profile, as_json=args.json)
     except ChomuError as exc:
         print(f"Error: {exc}", file=sys.stderr)
