@@ -44,10 +44,21 @@ llm:
 
 tts:
   engine: "piper"
+  models_subdir: "tts"
+  auto_download: true
+  cloud_enabled: false
   require_permission_for_cloud: true
+  default_style: "normal"
   voices:
     en: "en_US-amy-medium"
-    bn: "bn_BD-custom-medium"
+    bn: "bn_BD-google-medium"
+
+stt:
+  engine: "faster_whisper"
+  models_subdir: "stt"
+  compute_type: "int8"
+  beam_size: 1
+  language: null
 
 security:
   voice_auth_fail_closed: true

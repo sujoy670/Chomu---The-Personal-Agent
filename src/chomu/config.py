@@ -45,9 +45,23 @@ class LLMSettings(BaseModel):
 
 
 class TTSSettings(BaseModel):
-    engine: str = "piper"
+    engine: Literal["piper", "cloud"] = "piper"
+    models_subdir: str = "tts"
+    auto_download: bool = True
+    cloud_enabled: bool = False
     require_permission_for_cloud: bool = True
-    voices: dict[str, str] = Field(default_factory=dict)
+    default_style: Literal["normal", "soft"] = "normal"
+    voices: dict[str, str] = Field(
+        default_factory=lambda: {"en": "en_US-amy-medium", "bn": "bn_BD-google-medium"}
+    )
+
+
+class STTSettings(BaseModel):
+    engine: Literal["faster_whisper"] = "faster_whisper"
+    models_subdir: str = "stt"
+    compute_type: Literal["int8", "float32"] = "int8"
+    beam_size: int = Field(default=1, ge=1, le=5)
+    language: str | None = None
 
 
 class PinSettings(BaseModel):
@@ -100,6 +114,7 @@ class ChomuConfig(BaseModel):
     profiles: dict[ProfileName, ProfileSettings]
     llm: LLMSettings
     tts: TTSSettings
+    stt: STTSettings = Field(default_factory=STTSettings)
     security: SecuritySettings
     privacy: PrivacySettings
     audio: AudioSettings = Field(default_factory=AudioSettings)

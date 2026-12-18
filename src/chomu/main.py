@@ -9,7 +9,15 @@ import sys
 from typing import Sequence
 
 from chomu import __version__
-from chomu.audio import ContinuousListener, ListenerState, SoundDeviceStream, create_vad, create_wakeword_engine
+from chomu.audio import (
+    ContinuousListener,
+    ListenerState,
+    SoundDeviceStream,
+    create_vad,
+    create_wakeword_engine,
+    wipe_audio_buffer,
+)
+from chomu.brain import create_stt_engine, create_tts_engine, play_audio
 from chomu.config import ProfileName, load_config
 from chomu.errors import ChomuError
 from chomu.platform import detect_platform
@@ -40,6 +48,30 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=None,
         help="Optional duration limit (seconds) for listening tests.",
+    )
+    parser.add_argument(
+        "--speak",
+        type=str,
+        default=None,
+        help="Synthesize and play text using offline Piper TTS.",
+    )
+    parser.add_argument(
+        "--voice-lang",
+        choices=("en", "bn"),
+        default=None,
+        help="Optional language override ('en' or 'bn') for --speak.",
+    )
+    parser.add_argument(
+        "--voice-style",
+        choices=("normal", "soft"),
+        default="normal",
+        help="Prosody preset for --speak.",
+    )
+    parser.add_argument(
+        "--voice-roundtrip",
+        type=str,
+        default=None,
+        help="Offline TTS -> RAM -> faster-whisper STT verification without disk audio.",
     )
     parser.add_argument(
         "--json",
@@ -165,12 +197,79 @@ def run_listener(profile: ProfileName | None = None, listen_seconds: float | Non
         wakeword.close()
 
 
+def run_speak(
+    text: str,
+    profile: ProfileName | None = None,
+    language: str | None = None,
+    style: str = "normal",
+) -> int:
+    """Synthesize and play speech via modular offline TTS, then unload and wipe RAM."""
+    cfg = load_config(profile_override=profile)
+    platform_adapter = detect_platform()
+    platform_adapter.ensure_runtime_dirs((cfg.data_path, cfg.logs_path, cfg.models_path))
+    logger = get_logger(
+        logs_dir=cfg.logs_path,
+        level=cfg.logging.level,
+        redact=cfg.logging.redact_secrets,
+    )
+    tts = create_tts_engine(cfg, logger=logger)
+    try:
+        synth = tts.synthesize(text=text, language=language, style=style)
+        print(f"[chomu:tts] voice={synth.voice_id} lang={synth.language} rate={synth.sample_rate}Hz")
+        play_audio(synth, wipe_after=True)
+        return 0
+    finally:
+        tts.unload()
+
+
+def run_voice_roundtrip(text: str, profile: ProfileName | None = None, language: str | None = None) -> int:
+    """Verify offline TTS -> RAM -> STT pipeline end-to-end with zero temp audio files."""
+    cfg = load_config(profile_override=profile)
+    platform_adapter = detect_platform()
+    platform_adapter.ensure_runtime_dirs((cfg.data_path, cfg.logs_path, cfg.models_path))
+    logger = get_logger(
+        logs_dir=cfg.logs_path,
+        level=cfg.logging.level,
+        redact=cfg.logging.redact_secrets,
+    )
+    tts = create_tts_engine(cfg, logger=logger)
+    stt = create_stt_engine(cfg, logger=logger)
+    synth = None
+    try:
+        synth = tts.synthesize(text=text, language=language, style=cfg.tts.default_style)
+        tts.unload()  # Unload TTS before loading STT to respect 8GB RAM budget.
+        result = stt.transcribe(synth.audio, sample_rate=synth.sample_rate, language=language)
+        print(
+            f"[chomu:roundtrip] voice={synth.voice_id} -> stt_lang={result.language} "
+            f"prob={result.language_probability:.2f} text={result.text!r}"
+        )
+        return 0
+    finally:
+        if synth is not None:
+            wipe_audio_buffer(synth.audio)
+        tts.unload()
+        stt.unload()
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
         if args.listen:
             return run_listener(profile=args.profile, listen_seconds=args.listen_seconds)
+        if args.speak is not None:
+            return run_speak(
+                text=args.speak,
+                profile=args.profile,
+                language=args.voice_lang,
+                style=args.voice_style,
+            )
+        if args.voice_roundtrip is not None:
+            return run_voice_roundtrip(
+                text=args.voice_roundtrip,
+                profile=args.profile,
+                language=args.voice_lang,
+            )
         return run_check(profile=args.profile, as_json=args.json)
     except ChomuError as exc:
         print(f"Error: {exc}", file=sys.stderr)

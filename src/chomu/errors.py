@@ -19,3 +19,15 @@ class DependencyError(ChomuError):
 
 class AudioDeviceError(ChomuError):
     """Raised when no usable microphone or audio output device is detected."""
+
+
+class STTError(ChomuError):
+    """Raised when speech-to-text initialization or transcription fails."""
+
+
+class TTSError(ChomuError):
+    """Raised when text-to-speech initialization or synthesis fails."""
+
+
+class CloudPermissionError(ChomuError):
+    """Raised when a cloud service is invoked without explicit user permission."""
