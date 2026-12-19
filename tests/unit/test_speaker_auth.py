@@ -163,6 +163,7 @@ def test_capture_speech_clip_discards_startup_transient_and_isolates_valid_speec
     noise_frame = np.full(1280, 1400, dtype=np.int16)
     noise_frame[1] = np.int16(-999)
 
+    ready_events: list[str] = []
     stream = _ScriptedStream([startup_spike, startup_spike, startup_spike, noise_frame, *speech_frames])
     clip = capture_speech_clip(
         stream=stream,
@@ -171,7 +172,9 @@ def test_capture_speech_clip_discards_startup_transient_and_isolates_valid_speec
         min_speech_seconds=1.2,
         target_speech_seconds=1.28,
         max_listen_seconds=4.0,
+        on_ready=lambda: ready_events.append("ready"),
     )
+    assert ready_events == ["ready"]
     assert stream.closed is True
     assert clip.size >= int(1.2 * 16000)
     # Startup spike marker and ambient noise marker must NOT be in captured speech.
@@ -186,11 +189,16 @@ def test_capture_speech_clip_rejects_silence_ambient_noise_short_speech_and_clip
     with pytest.raises(AuthenticationError, match="Insufficient valid speech"):
         capture_speech_clip(_ScriptedStream([np.zeros(1280, dtype=np.int16)] * 20), vad=vad, max_listen_seconds=1.8)
 
-    # 2. Ambient noise rejection (even with high RMS, VAD marks as non-speech)
+    # 2. Ambient noise rejection (even with high RMS, VAD marks as non-speech) and safe diagnostic metrics
     ambient = np.full(1280, 1500, dtype=np.int16)
     ambient[1] = np.int16(-999)
-    with pytest.raises(AuthenticationError, match="Insufficient valid speech"):
-        capture_speech_clip(_ScriptedStream([ambient] * 20), vad=vad, max_listen_seconds=1.8)
+    with pytest.raises(AuthenticationError) as exc_info:
+        capture_speech_clip(_ScriptedStream([ambient.copy() for _ in range(20)]), vad=vad, max_listen_seconds=1.8)
+    msg = str(exc_info.value)
+    assert "Insufficient valid speech" in msg
+    assert "frames=0/" in msg
+    assert "max_rms=" in msg
+    assert "max_vad=" in msg
 
     # 3. Short speech (< 1.2s = 15 frames; only 6 frames of speech)
     speech_full = _speech_like_clip(tag=0, seconds=1.2)

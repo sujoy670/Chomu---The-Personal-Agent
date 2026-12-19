@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from typing import Callable
 
 import numpy as np
 
@@ -61,8 +62,9 @@ def capture_speech_clip(
     frame_samples: int = 1280,
     startup_discard_ms: int = 240,
     min_speech_seconds: float = 1.2,
-    target_speech_seconds: float = 2.0,
+    target_speech_seconds: float = 2.5,
     max_listen_seconds: float = 6.0,
+    on_ready: Callable[[], None] | None = None,
 ) -> np.ndarray:
     """Capture VAD-confirmed speech from mic after discarding startup transient."""
     frame_ms = max(1, int(round((frame_samples / sample_rate) * 1000)))
@@ -74,6 +76,9 @@ def capture_speech_clip(
 
     speech_frames: list[np.ndarray] = []
     trailing_silence = 0
+    total_frames = 0
+    max_rms = 0.0
+    max_vad = 0.0
     stream.open()
     try:
         # Discard PortAudio/PipeWire startup ramp & click frames before VAD.
@@ -81,9 +86,15 @@ def capture_speech_clip(
             wipe_audio_buffer(stream.read_frame())
 
         vad.reset()
+        if on_ready is not None:
+            on_ready()
         for _ in range(max_total_frames):
             frame = stream.read_frame()
-            is_speech, _ = vad.is_speech(frame)
+            total_frames += 1
+            frame_rms = float(np.sqrt(np.mean(frame.astype(np.float32) ** 2))) if frame.size else 0.0
+            is_speech, vad_score = vad.is_speech(frame)
+            max_rms = max(max_rms, frame_rms)
+            max_vad = max(max_vad, float(vad_score))
             if is_speech:
                 speech_frames.append(frame.copy())
                 trailing_silence = 0
@@ -100,7 +111,9 @@ def capture_speech_clip(
         if len(speech_frames) < min_speech_frames:
             got_s = round((len(speech_frames) * frame_samples) / max(sample_rate, 1), 2)
             raise AuthenticationError(
-                f"Insufficient valid speech detected ({got_s}s < {min_speech_seconds:.1f}s); speak clearly and retry."
+                f"Insufficient valid speech detected ({got_s}s < {min_speech_seconds:.1f}s; "
+                f"frames={len(speech_frames)}/{total_frames}, max_rms={max_rms:.1f}, max_vad={max_vad:.3f}); "
+                "speak clearly and retry."
             )
 
         from chomu.security.spoofing import check_audio_liveness

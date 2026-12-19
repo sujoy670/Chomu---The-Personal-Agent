@@ -347,7 +347,7 @@ def _record_mic_clip(
     cfg,
     logger,
     min_speech_seconds: float = 1.2,
-    target_speech_seconds: float = 2.0,
+    target_speech_seconds: float = 2.5,
     max_listen_seconds: float = 6.0,
 ) -> np.ndarray:
     """Capture VAD-isolated speech in RAM after discarding 240ms startup transient."""
@@ -368,6 +368,7 @@ def _record_mic_clip(
         min_speech_seconds=min_speech_seconds,
         target_speech_seconds=target_speech_seconds,
         max_listen_seconds=max_listen_seconds,
+        on_ready=lambda: print("Listening... Speak now", flush=True),
     )
 
 
