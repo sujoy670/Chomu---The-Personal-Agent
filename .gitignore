@@ -12,9 +12,7 @@ __pycache__/
 !.env.example
 *.key
 *.pem
-data/voiceprint/
-data/memory/
-data/audit/
+data/
 logs/
 models/
 temp/

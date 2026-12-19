@@ -16,6 +16,7 @@ from chomu.audio import (
     ContinuousListener,
     ListenerState,
     SoundDeviceStream,
+    capture_speech_clip,
     create_vad,
     create_wakeword_engine,
     wipe_audio_buffer,
@@ -342,20 +343,32 @@ def run_chat(profile: ProfileName | None = None) -> int:
         agent.shutdown()
 
 
-def _record_mic_clip(sample_rate: int, frame_samples: int, seconds: float = 2.5) -> np.ndarray:
-    """Capture a short mono int16 clip in RAM only (caller must wipe after use)."""
-    stream = SoundDeviceStream(sample_rate=sample_rate, frame_samples=frame_samples)
-    total_frames = max(1, int((seconds * sample_rate) / frame_samples))
-    frames: list[np.ndarray] = []
-    stream.open()
-    try:
-        for _ in range(total_frames):
-            frames.append(stream.read_frame().copy())
-        return np.concatenate(frames) if frames else np.empty(0, dtype=np.int16)
-    finally:
-        for frame in frames:
-            wipe_audio_buffer(frame)
-        stream.close()
+def _record_mic_clip(
+    cfg,
+    logger,
+    min_speech_seconds: float = 1.2,
+    target_speech_seconds: float = 2.0,
+    max_listen_seconds: float = 6.0,
+) -> np.ndarray:
+    """Capture VAD-isolated speech in RAM after discarding 240ms startup transient."""
+    stream = SoundDeviceStream(sample_rate=cfg.audio.sample_rate, frame_samples=cfg.audio.frame_samples)
+    silero_path = cfg.models_path / cfg.wakeword.models_subdir / "silero_vad.onnx"
+    vad = create_vad(
+        silero_model_path=silero_path,
+        vad_threshold=cfg.audio.vad_threshold,
+        energy_threshold=cfg.audio.energy_vad_threshold,
+        logger=logger,
+    )
+    return capture_speech_clip(
+        stream=stream,
+        vad=vad,
+        sample_rate=cfg.audio.sample_rate,
+        frame_samples=cfg.audio.frame_samples,
+        startup_discard_ms=240,
+        min_speech_seconds=min_speech_seconds,
+        target_speech_seconds=target_speech_seconds,
+        max_listen_seconds=max_listen_seconds,
+    )
 
 
 def run_setup_pin(profile: ProfileName | None = None) -> int:
@@ -394,8 +407,8 @@ def run_enroll_voice(profile: ProfileName | None = None) -> int:
     samples: list[np.ndarray] = []
     try:
         for i in range(count):
-            input(f"Press Enter and speak clearly for 2.5s (sample {i + 1}/{count})...")
-            samples.append(_record_mic_clip(cfg.audio.sample_rate, cfg.audio.frame_samples, seconds=2.5))
+            input(f"Press Enter and speak clearly for ~2s (sample {i + 1}/{count})...")
+            samples.append(_record_mic_clip(cfg, logger))
         vp = verifier.enroll(samples, sample_rate=cfg.audio.sample_rate, replace_authorized=replace_ok)
         print(f"Voice profile enrolled ({vp.sample_count} samples, threshold={vp.threshold}).")
         return 0
@@ -409,8 +422,8 @@ def run_verify_voice(profile: ProfileName | None = None) -> int:
     """Record one short mic sample and test fail-closed speaker verification."""
     cfg, _, logger = _init_runtime(profile=profile)
     verifier = create_speaker_verifier(cfg, logger=logger)
-    input("Press Enter and speak for 2.5s to verify speaker...")
-    clip = _record_mic_clip(cfg.audio.sample_rate, cfg.audio.frame_samples, seconds=2.5)
+    input("Press Enter and speak clearly for ~2s to verify speaker...")
+    clip = _record_mic_clip(cfg, logger)
     try:
         res = verifier.verify(clip, sample_rate=cfg.audio.sample_rate)
         print(
@@ -431,11 +444,11 @@ def run_calibrate_voice(profile: ProfileName | None = None) -> int:
     impostor: list[np.ndarray] = []
     try:
         for i in range(2):
-            input(f"Press Enter and speak as OWNER for 2.5s (genuine {i + 1}/2)...")
-            genuine.append(_record_mic_clip(cfg.audio.sample_rate, cfg.audio.frame_samples, seconds=2.5))
+            input(f"Press Enter and speak as OWNER for ~2s (genuine {i + 1}/2)...")
+            genuine.append(_record_mic_clip(cfg, logger))
         for i in range(2):
-            input(f"Press Enter and record IMPOSTOR/other voice for 2.5s (impostor {i + 1}/2)...")
-            impostor.append(_record_mic_clip(cfg.audio.sample_rate, cfg.audio.frame_samples, seconds=2.5))
+            input(f"Press Enter and record IMPOSTOR/other voice for ~2s (impostor {i + 1}/2)...")
+            impostor.append(_record_mic_clip(cfg, logger))
         updated = verifier.calibrate_threshold(genuine, impostor, sample_rate=cfg.audio.sample_rate)
         print(f"Calibrated threshold={updated.threshold} stats={updated.calibration_stats}")
         return 0
@@ -471,8 +484,8 @@ def run_voice_tool(profile: ProfileName | None = None) -> int:
     tts = create_tts_engine(cfg, logger=logger)
     runner = create_tool_runner(cfg, logger=logger)
 
-    input("Press Enter and speak your system command for 3.0s...")
-    clip = _record_mic_clip(cfg.audio.sample_rate, cfg.audio.frame_samples, seconds=3.0)
+    input("Press Enter and speak your system command clearly...")
+    clip = _record_mic_clip(cfg, logger)
     try:
         auth = verifier.verify(clip, sample_rate=cfg.audio.sample_rate)
         verifier.backend.unload()
@@ -493,8 +506,8 @@ def run_voice_tool(profile: ProfileName | None = None) -> int:
         synth = tts.synthesize(pending.prompt_text)
         tts.unload()
         play_audio(synth, wipe_after=True)
-        input("Press Enter and speak confirmation ('yes'/'হ্যাঁ' or 'no') for 2.0s...")
-        conf_clip = _record_mic_clip(cfg.audio.sample_rate, cfg.audio.frame_samples, seconds=2.0)
+        input("Press Enter and speak confirmation ('yes'/'হ্যাঁ' or 'no')...")
+        conf_clip = _record_mic_clip(cfg, logger, min_speech_seconds=0.8, target_speech_seconds=1.4, max_listen_seconds=4.0)
         try:
             conf_auth = verifier.verify(conf_clip, sample_rate=cfg.audio.sample_rate)
             verifier.backend.unload()

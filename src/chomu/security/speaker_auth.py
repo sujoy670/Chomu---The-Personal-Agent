@@ -15,6 +15,8 @@ import urllib.request
 
 import numpy as np
 
+from chomu.audio.capture import extract_speech_frames, wipe_audio_buffer
+from chomu.audio.vad import VADDetector, create_vad
 from chomu.config import ChomuConfig
 from chomu.errors import AuthenticationError, DependencyError
 from chomu.security.spoofing import check_audio_liveness
@@ -156,8 +158,10 @@ class SpeakerVerifier:
         default_threshold: float = 0.65,
         uncertain_margin: float = 0.05,
         min_enrollment_samples: int = 3,
+        min_enrollment_consistency: float = 0.50,
         min_audio_seconds: float = 1.0,
         spoofing_checks_enabled: bool = True,
+        vad: VADDetector | None = None,
         logger: logging.Logger | None = None,
     ) -> None:
         self.profile_path = profile_path
@@ -165,8 +169,10 @@ class SpeakerVerifier:
         self.default_threshold = default_threshold
         self.uncertain_margin = uncertain_margin
         self.min_enrollment_samples = min_enrollment_samples
+        self.min_enrollment_consistency = min_enrollment_consistency
         self.min_audio_seconds = min_audio_seconds
         self.spoofing_checks_enabled = spoofing_checks_enabled
+        self.vad = vad
         self._logger = logger
 
     def has_profile(self) -> bool:
@@ -208,11 +214,42 @@ class SpeakerVerifier:
 
         embeddings: list[np.ndarray] = []
         for idx, pcm in enumerate(samples):
-            if self.spoofing_checks_enabled:
-                spoof = check_audio_liveness(pcm, sample_rate=sample_rate, min_audio_seconds=self.min_audio_seconds)
-                if not spoof.passed:
-                    raise AuthenticationError(f"Enrollment sample {idx + 1} failed quality/liveness check: {spoof.reason}")
-            embeddings.append(self.backend.embed(pcm, sample_rate=sample_rate))
+            speech_buf: np.ndarray | None = None
+            target_pcm = pcm
+            try:
+                if self.vad is not None and sample_rate == 16000:
+                    speech_buf = extract_speech_frames(
+                        pcm,
+                        self.vad,
+                        sample_rate=sample_rate,
+                        min_speech_seconds=max(1.2, self.min_audio_seconds),
+                    )
+                    target_pcm = speech_buf
+                if self.spoofing_checks_enabled:
+                    spoof = check_audio_liveness(
+                        target_pcm,
+                        sample_rate=sample_rate,
+                        min_audio_seconds=max(1.2, self.min_audio_seconds) if self.vad is not None else self.min_audio_seconds,
+                    )
+                    if not spoof.passed:
+                        raise AuthenticationError(
+                            f"Enrollment sample {idx + 1} failed quality/liveness check: {spoof.reason}"
+                        )
+                embeddings.append(self.backend.embed(target_pcm, sample_rate=sample_rate))
+            finally:
+                wipe_audio_buffer(speech_buf)
+
+        # Reject inconsistent or noise-polluted enrollment clips before overwriting any profile.
+        min_pairwise = min(
+            cosine_similarity(embeddings[i], embeddings[j])
+            for i in range(len(embeddings))
+            for j in range(i + 1, len(embeddings))
+        )
+        if min_pairwise < self.min_enrollment_consistency:
+            raise AuthenticationError(
+                f"Enrollment samples are inconsistent (min similarity={min_pairwise:.3f} < "
+                f"{self.min_enrollment_consistency:.2f}); re-record clearly in a quiet room."
+            )
 
         centroid = _l2_normalize(np.mean(np.stack(embeddings, axis=0), axis=0))
         profile = VoiceProfile(
@@ -286,30 +323,57 @@ class SpeakerVerifier:
             self._log_failure("no_enrolled_profile", 0.0)
             return AuthResult(authenticated=False, score=0.0, threshold_used=self.default_threshold, reason="no_enrolled_profile")
 
-        if self.spoofing_checks_enabled:
-            spoof = check_audio_liveness(pcm_int16, sample_rate=sample_rate, min_audio_seconds=self.min_audio_seconds)
-            if not spoof.passed:
-                self._log_failure(f"spoof_check:{spoof.reason}", 0.0)
+        strict_cutoff = profile.threshold + self.uncertain_margin
+        speech_buf: np.ndarray | None = None
+        target_pcm = pcm_int16
+        try:
+            if self.vad is not None and sample_rate == 16000:
+                try:
+                    speech_buf = extract_speech_frames(
+                        pcm_int16,
+                        self.vad,
+                        sample_rate=sample_rate,
+                        min_speech_seconds=max(1.2, self.min_audio_seconds),
+                    )
+                    target_pcm = speech_buf
+                except AuthenticationError:
+                    self._log_failure("insufficient_speech", 0.0)
+                    return AuthResult(
+                        authenticated=False,
+                        score=0.0,
+                        threshold_used=strict_cutoff,
+                        reason="insufficient_speech",
+                    )
+
+            if self.spoofing_checks_enabled:
+                spoof = check_audio_liveness(
+                    target_pcm,
+                    sample_rate=sample_rate,
+                    min_audio_seconds=max(1.2, self.min_audio_seconds) if self.vad is not None else self.min_audio_seconds,
+                )
+                if not spoof.passed:
+                    self._log_failure(f"spoof_check:{spoof.reason}", 0.0)
+                    return AuthResult(
+                        authenticated=False,
+                        score=0.0,
+                        threshold_used=strict_cutoff,
+                        reason=f"spoof_check:{spoof.reason}",
+                    )
+
+            try:
+                embedding = self.backend.embed(target_pcm, sample_rate=sample_rate)
+                score = cosine_similarity(np.asarray(profile.centroid, dtype=np.float32), embedding)
+            except Exception as exc:
+                self._log_failure(f"embedding_error:{exc}", 0.0)
                 return AuthResult(
                     authenticated=False,
                     score=0.0,
-                    threshold_used=profile.threshold + self.uncertain_margin,
-                    reason=f"spoof_check:{spoof.reason}",
+                    threshold_used=strict_cutoff,
+                    reason="embedding_error",
                 )
+        finally:
+            wipe_audio_buffer(speech_buf)
 
-        try:
-            embedding = self.backend.embed(pcm_int16, sample_rate=sample_rate)
-            score = cosine_similarity(np.asarray(profile.centroid, dtype=np.float32), embedding)
-        except Exception as exc:
-            self._log_failure(f"embedding_error:{exc}", 0.0)
-            return AuthResult(
-                authenticated=False,
-                score=0.0,
-                threshold_used=profile.threshold + self.uncertain_margin,
-                reason="embedding_error",
-            )
-
-        strict_cutoff = profile.threshold + self.uncertain_margin
         if score >= strict_cutoff:
             if self._logger:
                 self._logger.info("voice_auth_succeeded", extra={"extra_data": {"score": round(score, 4)}})
@@ -345,6 +409,12 @@ def create_speaker_verifier(cfg: ChomuConfig, logger: logging.Logger | None = No
         num_threads=1,
         logger=logger,
     )
+    vad = create_vad(
+        silero_model_path=cfg.models_path / cfg.wakeword.models_subdir / "silero_vad.onnx",
+        vad_threshold=cfg.audio.vad_threshold,
+        energy_threshold=cfg.audio.energy_vad_threshold,
+        logger=logger,
+    )
     return SpeakerVerifier(
         profile_path=cfg.data_path / "voiceprint" / "owner_profile.json",
         backend=backend,
@@ -353,5 +423,6 @@ def create_speaker_verifier(cfg: ChomuConfig, logger: logging.Logger | None = No
         min_enrollment_samples=va.min_enrollment_samples,
         min_audio_seconds=va.min_audio_seconds,
         spoofing_checks_enabled=va.spoofing_checks_enabled,
+        vad=vad,
         logger=logger,
     )
